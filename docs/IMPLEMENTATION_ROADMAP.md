@@ -44,7 +44,15 @@ Release verification runs in every phase (see "Every phase" at the end). There's
 
 **Verification.** Rerun the Phase 0 probe. Test on the phone via the deploy preview. The owner downloads a real backup and keeps it locally. It is **not** committed (O16).
 
-**Status (2026-12-18):** implemented. See `tests/probe/phase15-verify.js` (31/31 passing) and the Phase 0 probe rerun. Awaiting GPT review before merge.
+**Status (2026-12-18):** implemented in PR #2 (`3c5464c`).
+- **Automated:** `tests/probe/phase15-verify.js` passes 31/31 locally and against Deploy Preview #2. The Phase 0 probe rerun shows only the 7 targeted defects changed.
+- **Owner acceptance on Android Chrome, Deploy Preview #2: 4/4 passed.**
+  - **Header:** all 4 tabs, the logo, the week label and both arrows fit on screen.
+  - **Persistence:** an assigned workout and an entered weight survived a reload.
+  - **Backup:** the JSON export worked. GPT inspected it and found 4 valid records: 5 routines, 34 form-check links, 1 scheduled workout and 1 saved weight, with no read errors. The backup file is not committed (O16).
+  - **Cycles:** after a routine the cycle used was deleted, the cycle still rendered, showing "Deleted", with no crash.
+- **Observation (not a blocker):** the Day 7 workout pill on the cycle card is partly clipped at mobile width. Logged in BACKLOG for the mobile renovation.
+- **Remaining before merge:** GPT's independent review findings must be resolved and re-reviewed.
 
 ## Phase 2: Foundation and data durability
 **Scope.**

@@ -10,7 +10,9 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 | Download backup button (every stored record, raw, including malformed) | D3, O13 | done |
 | Request `navigator.storage.persist()` | D3 | done |
 | Header fits at phone widths (320–430px) | D1 | done |
-| Workouts grid still 3 columns on phones; cycle editor 7-column grid cramped | D1 | open (out of 1.5 scope) |
+| Owner acceptance on Android Chrome (Deploy Preview #2): header, persistence, backup, cycles | — | passed 4/4 (2026-12-18) |
+| Workouts grid still 3 columns on phones; cycle editor 7-column grid cramped | D1 | open, moved to Phase 3 mobile screens |
+| Cycle card day pills (Day 7 seen) partly clipped at mobile width | D1 | open, moved to Phase 3 mobile screens; found in owner testing |
 
 ## Phase 2: Foundation
 | Item | Ref |
@@ -38,6 +40,7 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 |---|---|
 | Bottom navigation | O14 |
 | Week screen with planned/missed/partial/complete states | L4, §11 |
+| Mobile layout for every screen: no clipped pills or labels (cycle-card Day 7 pill clipping, from Phase 1.5 owner testing), no cramped multi-column grids | D1 |
 | Day view: slots, alternative switch, prefilled weight, ±stepper, ✓ immediate save | L17–L20, O6, O11 |
 | Optional per-set logging | L19, O5, O12 |
 | Auto-complete + Finish workout + reopen | L21, L22, §5 |
