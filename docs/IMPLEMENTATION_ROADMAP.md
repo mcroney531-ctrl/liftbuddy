@@ -52,7 +52,15 @@ Release verification runs in every phase (see "Every phase" at the end). There's
   - **Backup:** the JSON export worked. GPT inspected it and found 4 valid records: 5 routines, 34 form-check links, 1 scheduled workout and 1 saved weight, with no read errors. The backup file is not committed (O16).
   - **Cycles:** after a routine the cycle used was deleted, the cycle still rendered, showing "Deleted", with no crash.
 - **Observation (not a blocker):** the Day 7 workout pill on the cycle card is partly clipped at mobile width. Logged in BACKLOG for the mobile renovation.
-- **Remaining before merge:** GPT's independent review findings must be resolved and re-reviewed.
+- **GPT code review of `3c5464c`: changes required, 5 findings, all fixed.**
+  - Week saves are now bound to the displayed week's key, and only the latest navigation is applied.
+  - A key can't be written until its read has completed, and the UI is locked until startup finishes.
+  - Existing routines are never re-seeded.
+  - Backup comes from a single read-only snapshot, and a failure produces no file.
+  - Exercise entries are validated before migration runs.
+  - Also: writes resolve only when the transaction commits, and the cycle editor labels deleted routines.
+  - `phase15-verify.js` now has 44 checks. All pass on the fix. 10 of the new checks fail on `3c5464c`, which shows they reproduce the reported bugs.
+- **Remaining before merge:** GPT re-review of the fixes, then owner re-check on the new Deploy Preview.
 
 ## Phase 2: Foundation and data durability
 **Scope.**

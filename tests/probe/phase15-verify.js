@@ -306,6 +306,139 @@ async function syntheticDataset(browser) {
     await ctx.close();
   }
 
+
+  // ================= GPT review fixes (PR #2) =================
+
+  // R-1a. Sunday→Monday rollover: saves go to the displayed week, never the new current week
+  {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'America/New_York' });
+    const page = await ctx.newPage(); page._errors = []; page.on('pageerror', e => page._errors.push(e.message));
+    await page.clock.install({ time: new Date('2027-01-03T23:58:00-05:00') }); // Sunday 23:58 local
+    const OLD = 'liftbuddy:week:2026-12-28', NEW = 'liftbuddy:week:2027-01-04';
+    const seed = { ...DATA, 'liftbuddy:settings': JSON.stringify({ cycleMode: false, defaultCycleId: 'cyc1' }),
+      [OLD]: JSON.stringify({ '2026-12-28': 'chest' }), [NEW]: JSON.stringify({ '2027-01-05': 'back' }) };
+    delete seed[`liftbuddy:week:${MON}`];
+    await page.goto(URL + 'manifest.json'); await seedDB(page, seed);
+    await page.goto(URL); await settle(page);
+    const before = await page.locator('#weekRange').textContent();
+    await page.clock.fastForward('05:00'); // now Monday 00:03
+    await tab(page, 'workouts'); await tab(page, 'schedule'); // forces a re-render after midnight
+    const after = await page.locator('#weekRange').textContent();
+    await page.locator('#calendarGrid .week-row').nth(2).locator('.week-panel-header').click(); await settle(page); // Wed Dec 30
+    await page.locator('#calOptions .cal-option').filter({ hasText: 'Arms' }).click(); await settle(page);
+    const db = await dumpDB(page);
+    log('rollover: displayed week stays the week that was loaded', before === after && /Dec 28/.test(after), { before, after });
+    log('rollover: edit saved to the displayed week; next week untouched',
+      db[NEW] === seed[NEW] && JSON.stringify(JSON.parse(db[OLD])) === JSON.stringify({ '2026-12-28': 'chest', '2026-12-30': 'arms' }),
+      { [OLD]: db[OLD], [NEW]: db[NEW] });
+    await ctx.close();
+  }
+
+  // R-1b. In-flight navigation: edits go to the on-screen week; stale loads are ignored
+  {
+    const nextMon = (() => { const [y, m, d] = MON.split('-').map(Number); const x = new Date(y, m - 1, d + 7); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; })();
+    const NEXT = `liftbuddy:week:${nextMon}`, CUR = `liftbuddy:week:${MON}`;
+    const seed = { ...DATA, 'liftbuddy:settings': JSON.stringify({ cycleMode: false, defaultCycleId: 'cyc1' }), [NEXT]: JSON.stringify({ [nextMon]: 'back' }) };
+    const { ctx, page } = await seededPage(browser, seed);
+    await page.evaluate(k => { const orig = window.storage.get.bind(window.storage); window.storage.get = async key => { if (key === k) await new Promise(r => setTimeout(r, 1500)); return orig(key); }; }, NEXT);
+    const label0 = await page.locator('#weekRange').textContent();
+    await page.click('#nextWeek'); // slow load starts
+    await page.locator('#calendarGrid .week-row').nth(4).locator('.week-panel-header').click(); await settle(page); // Fri of current (still displayed) week
+    await page.locator('#calOptions .cal-option').filter({ hasText: 'Arms' }).click(); await page.waitForTimeout(150);
+    const mid = await dumpDB(page);
+    await page.waitForTimeout(1800);
+    const label1 = await page.locator('#weekRange').textContent();
+    const afterNav = await dumpDB(page);
+    log('in-flight navigation: edit saved to the displayed (current) week, next week untouched',
+      Object.values(JSON.parse(mid[CUR])).includes('arms') && afterNav[NEXT] === seed[NEXT], { cur: mid[CUR], next: afterNav[NEXT] });
+    log('in-flight navigation: view moves to next week once its load completes', label1 !== label0, { label0, label1 });
+    // Rapid next→prev: the slow "next" result must not win over the later "prev"
+    await page.click('#prevWeek'); await settle(page);
+    await page.click('#nextWeek'); await page.waitForTimeout(50); await page.click('#prevWeek');
+    await page.waitForTimeout(2000);
+    const label2 = await page.locator('#weekRange').textContent();
+    log('rapid next→prev: latest navigation wins over a slower earlier load', label2 === label0, { expected: label0, got: label2 });
+    await ctx.close();
+  }
+
+  // R-2. Nothing can be written before its key has been read (slow startup)
+  {
+    const { ctx, page } = await freshPage(browser, {
+      initScript: `(() => { let s; Object.defineProperty(window, 'storage', { configurable: true, get() { return s; }, set(v) {
+        const orig = v.get.bind(v); v.get = async k => { if (k === 'liftbuddy:settings') await new Promise(r => setTimeout(r, 2500)); return orig(k); }; s = v; } }); })();`,
+    });
+    await page.goto(URL + 'manifest.json'); await seedDB(page, DATA);
+    await page.goto(URL); await page.waitForTimeout(400); // still booting (settings read pending)
+    const booting = await page.evaluate(() => document.body.classList.contains('booting'));
+    const box = await page.locator('.header-tab[data-tab="cycles"]').boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2); await page.waitForTimeout(200);
+    const cyclesOpened = await page.evaluate(() => document.getElementById('view-cycles').classList.contains('active'));
+    await page.evaluate(() => handleCycleModeChange(false)); // the toggle's handler, called directly (old code would store {cycleMode:false, defaultCycleId:null})
+    await page.waitForTimeout(3000);
+    const db = await dumpDB(page);
+    log('slow startup: UI locked while loading', booting && !cyclesOpened, { booting, cyclesOpened });
+    log('slow startup: settings write before its read is refused (defaultCycleId kept)', db['liftbuddy:settings'] === DATA['liftbuddy:settings'], { stored: db['liftbuddy:settings'] });
+    const unlocked = await page.evaluate(() => !document.body.classList.contains('booting'));
+    await tab(page, 'cycles');
+    log('slow startup: UI unlocks after load and works', unlocked && await page.evaluate(() => document.getElementById('view-cycles').classList.contains('active')) && page._errors.length === 0, page._errors);
+    await ctx.close();
+  }
+
+  // R-3. Existing routines are never re-seeded (deliberately empty list; legacy absent field)
+  {
+    const r = JSON.parse(DATA['liftbuddy:routines']);
+    r.find(x => x.id === 'chest').exercises = [];
+    delete r.find(x => x.id === 'back').exercises;
+    const seed = { ...DATA, 'liftbuddy:routines': JSON.stringify(r) };
+    const { ctx, page } = await seededPage(browser, seed);
+    await page.reload(); await settle(page);
+    const db = await dumpDB(page);
+    await tab(page, 'workouts');
+    const meta = await page.locator('.routine-card').filter({ hasText: 'Chest' }).first().locator('.routine-meta').textContent();
+    log('emptied built-in routine stays empty; absent exercises not rewritten; no write on load',
+      db['liftbuddy:routines'] === seed['liftbuddy:routines'] && /^0 exercises/.test(meta.trim()) && page._errors.length === 0, { chestMeta: meta, errors: page._errors });
+    await ctx.close();
+  }
+
+  // R-5. Invalid exercise entries are faults (no crash, no migration write, other stores still load)
+  for (const [label, mutate] of [['exercises:[null]', x => { x.exercises = [null]; }], ['group:false', x => { x.exercises[0].group = false; }]]) {
+    const r = JSON.parse(DATA['liftbuddy:routines']); mutate(r.find(x => x.id === 'chest'));
+    const seed = { ...DATA, 'liftbuddy:routines': JSON.stringify(r) };
+    const { ctx, page } = await seededPage(browser, seed);
+    const db = await dumpDB(page);
+    const banner = (await page.locator('#faultBanner').textContent()) || '';
+    const cycleBanner = await page.locator('#cycleBanner').isVisible(); // proves settings + cycles loaded after routines
+    log(`invalid exercise entry (${label}): fault, unchanged, later stores still load, no crash`,
+      db['liftbuddy:routines'] === seed['liftbuddy:routines'] && banner.includes('liftbuddy:routines') && cycleBanner && page._errors.length === 0,
+      { cycleBanner, errors: page._errors });
+    await ctx.close();
+  }
+
+  // R-4. Backup: a read failure produces no download (no silent partial export)
+  {
+    const { ctx, page } = await seededPage(browser, DATA);
+    await tab(page, 'settings');
+    await page.evaluate(() => { window.storage.snapshot = async () => { throw new Error('simulated'); }; });
+    let alertText = null; page.once('dialog', d => { alertText = d.message(); d.accept(); });
+    const dl = await Promise.race([page.waitForEvent('download', { timeout: 2000 }).then(() => 'downloaded').catch(() => 'none'), page.click('#downloadBackupBtn').then(() => new Promise(r => setTimeout(() => r('none'), 2100)))]);
+    log('backup read failure: no file downloaded, user told', dl === 'none' && /nothing was downloaded/.test(alertText || ''), { download: dl, alertText });
+    await ctx.close();
+  }
+
+  // Cycle editor labels deleted routines (and keeps the stored id)
+  {
+    const r = JSON.parse(DATA['liftbuddy:routines']).filter(x => x.id !== 'legs01');
+    const seed = { ...DATA, 'liftbuddy:routines': JSON.stringify(r) };
+    const { ctx, page } = await seededPage(browser, seed);
+    await tab(page, 'cycles');
+    await page.locator('.cycle-card .btn-edit').first().click(); await settle(page);
+    const day4 = await page.locator('#cycleEditorGrid .editor-day-card').nth(3).textContent();
+    await page.click('#saveCycleBtn'); await settle(page);
+    const db = await dumpDB(page);
+    log('cycle editor shows "Deleted" for a deleted routine and keeps its id on save', /Deleted/.test(day4) && JSON.parse(db['liftbuddy:cycles'])[0].days['4'] === 'legs01', { day4: day4.trim() });
+    await ctx.close();
+  }
+
   fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.pass).length;
   console.log(`\n${results.length - failed}/${results.length} passed`);

@@ -315,6 +315,10 @@ body { font-family: 'DM Sans', sans-serif; background: #f0f4f9; color: var(--tex
 .btn-primary { flex: 1; padding: 11px; background: var(--blue); border: none; border-radius: 10px; font-family: 'DM Sans', sans-serif; font-size: 13px; font-weight: 600; color: white; cursor: pointer; transition: background 0.15s; }
 .btn-primary:hover { background: #1d4ed8; }
 
+/* v1.5: no edits until saved data has finished loading */
+.booting .header-tabs, .booting .week-nav, .booting .view { pointer-events: none; }
+.booting .view { opacity: 0.6; }
+
 /* v1.5: storage fault banner + backup card */
 .fault-banner { display: none; margin: 14px 16px 0; background: #fef2f2; border: 1.5px solid #fecaca; border-radius: 12px; padding: 12px 14px; color: #7f1d1d; font-size: 13px; }
 .fault-banner.visible { display: block; }
@@ -345,7 +349,7 @@ body { font-family: 'DM Sans', sans-serif; background: #f0f4f9; color: var(--tex
 }
 </style>
 </head>
-<body>
+<body class="booting">
 
 <!-- HEADER -->
 <div class="header">
@@ -569,17 +573,20 @@ window.storage = (() => {
     async set(key, value) {
       const db = await openDB();
       return new Promise((res, rej) => {
-        const req = db.transaction('kv','readwrite').objectStore('kv').put(value, key);
-        req.onsuccess = () => res({ key, value });
-        req.onerror = () => rej(req.error);
+        // Resolve only when the transaction commits, so a later abort is reported as a failure.
+        const tx = db.transaction('kv','readwrite');
+        tx.objectStore('kv').put(value, key);
+        tx.oncomplete = () => res({ key, value });
+        tx.onerror = tx.onabort = () => rej(tx.error || new Error('write aborted: ' + key));
       });
     },
     async delete(key) {
       const db = await openDB();
       return new Promise((res, rej) => {
-        const req = db.transaction('kv','readwrite').objectStore('kv').delete(key);
-        req.onsuccess = () => res({ key, deleted: true });
-        req.onerror = () => rej(req.error);
+        const tx = db.transaction('kv','readwrite');
+        tx.objectStore('kv').delete(key);
+        tx.oncomplete = () => res({ key, deleted: true });
+        tx.onerror = tx.onabort = () => rej(tx.error || new Error('delete aborted: ' + key));
       });
     },
     async list(prefix) {
@@ -588,6 +595,19 @@ window.storage = (() => {
         const req = db.transaction('kv','readonly').objectStore('kv').getAllKeys();
         req.onsuccess = () => res({ keys: prefix ? req.result.filter(k => k.startsWith(prefix)) : req.result });
         req.onerror = () => rej(req.error);
+      });
+    },
+    // Every record, read in ONE read-only transaction: a consistent snapshot.
+    // Resolves only after the transaction completes; any failure rejects (no partial result).
+    async snapshot() {
+      const db = await openDB();
+      return new Promise((res, rej) => {
+        const out = [];
+        const tx = db.transaction('kv','readonly');
+        const req = tx.objectStore('kv').openCursor();
+        req.onsuccess = () => { const c = req.result; if (c) { out.push({ key: c.key, value: c.value }); c.continue(); } };
+        tx.oncomplete = () => res(out);
+        tx.onerror = tx.onabort = () => rej(tx.error || new Error('snapshot aborted'));
       });
     }
   };
@@ -776,7 +796,10 @@ let weights     = {};
 let lastSession = {};
 let formChecks  = {};
 let settings    = { cycleMode: false, defaultCycleId: null };
-let weekOffset  = 0;
+let displayedMonday = null; // Date: the week whose assignments are in memory/on screen
+let assignmentsKey  = null; // storage key those assignments were read from (saves go here)
+let pendingMonday   = null; // latest requested week (navigation in flight)
+let weekLoadSeq     = 0;
 let assignments = {};
 let activeTab   = 'schedule';
 
@@ -806,8 +829,8 @@ function getMondayOf(offset = 0) {
 function toKey(d) {
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
-function getWeekDates(offset = 0) {
-  const mon = getMondayOf(offset);
+function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+function getWeekDates(mon) {
   return Array.from({length:7}, (_,i) => { const d = new Date(mon); d.setDate(mon.getDate()+i); return d; });
 }
 function weekLabel(dates) {
@@ -828,10 +851,14 @@ function weekLabel(dates) {
 ════════════════════════════════ */
 const APP_VERSION = '1.5.0';
 const storageFaults = new Map(); // key -> reason
+const readKeys = new Set();      // keys whose read completed as 'ok' or 'missing' this session
+let routinesLoadStatus = null;   // 'ok' | 'missing' | 'fault'
 
 const isPlainObj  = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isEntityArr = v => Array.isArray(v) && v.every(x => isPlainObj(x) && typeof x.id === 'string');
-const isRoutineArr = v => isEntityArr(v) && v.every(r => r.exercises === undefined || Array.isArray(r.exercises));
+// Exercise entries must be objects with a string name; group is absent/null (ungrouped) or an object.
+const isExercise   = e => isPlainObj(e) && typeof e.name === 'string' && (e.group == null || isPlainObj(e.group));
+const isRoutineArr = v => isEntityArr(v) && v.every(r => r.exercises === undefined || (Array.isArray(r.exercises) && r.exercises.every(isExercise)));
 const isCycleArr   = v => isEntityArr(v) && v.every(c => isPlainObj(c.days));
 
 function markFault(key, reason) {
@@ -844,23 +871,26 @@ async function readKey(key, isValid) {
   let r;
   try { r = await window.storage.get(key); }
   catch (e) { markFault(key, 'read failed (' + (e && e.message || e) + ')'); return { status: 'fault' }; }
-  if (!r) return { status: 'missing' };
+  if (!r) { readKeys.add(key); return { status: 'missing' }; }
   let data;
   try { data = JSON.parse(r.value); }
   catch { markFault(key, 'unreadable (not valid JSON)'); return { status: 'fault' }; }
   if (isValid && !isValid(data)) { markFault(key, 'unexpected format'); return { status: 'fault' }; }
+  readKeys.add(key);
   return { status: 'ok', data };
 }
 
 async function writeKey(key, data) {
   if (storageFaults.has(key)) { console.warn(`[LiftBuddy] Not saving ${key}: it could not be read safely.`); return false; }
+  if (!readKeys.has(key)) { console.warn(`[LiftBuddy] Not saving ${key}: it has not been read yet.`); return false; }
   try { await window.storage.set(key, JSON.stringify(data)); return true; }
   catch (e) { console.error(`[LiftBuddy] Save failed for ${key}:`, e); return false; }
 }
 
 async function loadRoutines() {
   const r = await readKey('liftbuddy:routines', isRoutineArr);
-  if (r.status === 'ok') { routines = r.data; return; }
+  routinesLoadStatus = r.status;
+  if (r.status === 'ok') { routines = r.data; routines.forEach(x => { if (x.exercises === undefined) x.exercises = []; }); return; }
   routines = DEFAULT_ROUTINES.map(r => ({ ...r }));
   if (r.status === 'missing') await saveRoutines(); // genuine first run only
 }
@@ -910,11 +940,21 @@ function scheduleFormCheckSave() {
   clearTimeout(fcSaveTimer);
   fcSaveTimer = setTimeout(saveFormChecks, 600);
 }
-async function loadWeek() {
-  const r = await readKey('liftbuddy:week:' + toKey(getMondayOf(weekOffset)), isPlainObj);
+// Assignments, their storage key and the displayed week are swapped together, only when a
+// load completes, and only for the most recent navigation. Saves always go to the key the
+// on-screen assignments came from (never recomputed from "now"), so a Sunday→Monday rollover
+// or an in-flight navigation can't write one week's map over another week.
+async function loadWeek(monday = getMondayOf(0)) {
+  const seq = ++weekLoadSeq;
+  pendingMonday = monday;
+  const key = 'liftbuddy:week:' + toKey(monday);
+  const r = await readKey(key, isPlainObj);
+  if (seq !== weekLoadSeq) return false; // superseded by a newer navigation
   assignments = r.status === 'ok' ? r.data : {};
+  assignmentsKey = key; displayedMonday = monday; pendingMonday = null;
+  return true;
 }
-async function saveWeek() { await writeKey('liftbuddy:week:' + toKey(getMondayOf(weekOffset)), assignments); }
+async function saveWeek() { if (assignmentsKey) await writeKey(assignmentsKey, assignments); }
 
 /* ════════════════════════════════
    FAULT BANNER + BACKUP (v1.5)
@@ -935,20 +975,11 @@ function renderFaultBanner() {
 // Exports every record in the IndexedDB store exactly as stored (raw strings),
 // including malformed values, so nothing is lost or "cleaned" on the way out.
 async function buildBackup() {
-  const { keys } = await window.storage.list();
-  const records = [];
-  for (const key of [...keys].sort()) {
-    try {
-      const r = await window.storage.get(key);
-      records.push({ key, value: r ? r.value : null });
-    } catch (e) {
-      records.push({ key, value: null, readError: String(e && e.message || e) });
-    }
-  }
+  const records = await window.storage.snapshot(); // one read-only transaction; rejects on any failure
   return {
     format: 'liftbuddy-backup', formatVersion: 1, appVersion: APP_VERSION,
     exportedAt: new Date().toISOString(),
-    source: { database: 'liftbuddy-db', store: 'kv' },
+    source: { database: 'liftbuddy-db', store: 'kv' }, snapshot: 'single read-only transaction, complete',
     note: 'Each value is the raw stored string, byte-for-byte. Malformed values are included unchanged.',
     recordCount: records.length, records,
   };
@@ -957,7 +988,7 @@ async function buildBackup() {
 async function downloadBackup() {
   let backup;
   try { backup = await buildBackup(); }
-  catch (e) { alert('Backup failed: could not open saved data (' + (e && e.message || e) + ').'); return; }
+  catch (e) { alert('Backup failed, nothing was downloaded: could not read saved data (' + (e && e.message || e) + '). Your data was not changed.'); return; }
   const json = JSON.stringify(backup, null, 2);
   const stamp = backup.exportedAt.slice(0, 16).replace(/[:T]/g, '-');
   const name = `liftbuddy-backup-${stamp}.json`;
@@ -1015,7 +1046,8 @@ function getCycleAssignment(dayIndex) {
 }
 
 function renderCalendar() {
-  const dates  = getWeekDates(weekOffset);
+  if (!displayedMonday) return;
+  const dates  = getWeekDates(displayedMonday);
   const todayK = toKey(new Date());
   syncCycleModeToggle();
   document.getElementById('weekRange').textContent = weekLabel(dates);
@@ -1173,8 +1205,9 @@ function closeCalPicker() { document.getElementById('calBackdrop').classList.rem
 document.getElementById('calCancelBtn').addEventListener('click', closeCalPicker);
 document.getElementById('calBackdrop').addEventListener('click', e => { if (e.target.id === 'calBackdrop') closeCalPicker(); });
 
-document.getElementById('prevWeek').addEventListener('click', async () => { weekOffset--; await loadWeek(); renderCalendar(); });
-document.getElementById('nextWeek').addEventListener('click', async () => { weekOffset++; await loadWeek(); renderCalendar(); });
+const navBase = () => pendingMonday || displayedMonday || getMondayOf(0);
+document.getElementById('prevWeek').addEventListener('click', async () => { if (await loadWeek(addDays(navBase(), -7))) renderCalendar(); });
+document.getElementById('nextWeek').addEventListener('click', async () => { if (await loadWeek(addDays(navBase(), 7))) renderCalendar(); });
 
 /* ════════════════════════════════
    GROUPED EXERCISE RENDERER
@@ -1464,7 +1497,8 @@ function renderCycleEditorGrid() {
     card.innerHTML=(clr?`<div class="editor-card-accent" style="background:${clr.color}"></div>`:'')+
       `<div class="editor-day-label">Day ${i}</div>`+
       (routine?`<div class="editor-wo-badge" style="background:${clr.color}1a;color:${clr.color}">${routine.name}</div>`:
-       val==='rest'?`<div class="editor-rest-label">Rest</div>`:`<div class="editor-add-hint">+</div>`);
+       val==='rest'?`<div class="editor-rest-label">Rest</div>`:
+       val?`<div class="editor-rest-label" title="This workout was deleted">Deleted</div>`:`<div class="editor-add-hint">+</div>`);
     card.addEventListener('click',()=>openCyclePicker(i));
     grid.appendChild(card);
   }
@@ -1523,6 +1557,9 @@ function renderSettings() {
 }
 
 async function seedExercisesIfEmpty() {
+  // Only seed when there was no usable routines record (first run, or a fault, where the save
+  // is blocked anyway). Existing data is never re-seeded, so a deliberately emptied routine stays empty.
+  if (routinesLoadStatus === 'ok') return;
   let changed=false;
   routines.forEach(r=>{
     if((!r.exercises||r.exercises.length===0)&&EXERCISE_SEEDS[r.id]){
@@ -1539,7 +1576,7 @@ async function migrateGroupData() {
     if(!EXERCISE_SEEDS[r.id])return;
     const seedMap={};
     EXERCISE_SEEDS[r.id].forEach(s=>{seedMap[s.name]=s.group;});
-    (r.exercises||[]).forEach(ex=>{if(!ex.group&&seedMap[ex.name]){ex.group=seedMap[ex.name];changed=true;}});
+    (r.exercises||[]).forEach(ex=>{if(ex.group==null&&seedMap[ex.name]){ex.group=seedMap[ex.name];changed=true;}});
   });
   if(changed) await saveRoutines();
 }
@@ -1552,16 +1589,24 @@ document.getElementById('appVersion').textContent = APP_VERSION;
 
 (async () => {
   requestPersistentStorage();
-  await loadRoutines();
-  await seedExercisesIfEmpty();
-  await migrateGroupData();
-  await loadWeights();
-  await loadLastSession();
-  await loadFormChecks();
-  await loadCycles();
-  await loadSettings();
-  await loadWeek();
-  renderCalendar();
+  try {
+    await loadRoutines();
+    await seedExercisesIfEmpty();
+    await migrateGroupData();
+    await loadWeights();
+    await loadLastSession();
+    await loadFormChecks();
+    await loadCycles();
+    await loadSettings();
+    await loadWeek();
+    renderCalendar();
+  } catch (e) {
+    console.error('[LiftBuddy] Startup failed:', e);
+    markFault('startup', 'failed (' + (e && e.message || e) + ')');
+  } finally {
+    // Unlock the UI. Keys that were never read stay unwritable (writeKey checks readKeys).
+    document.body.classList.remove('booting');
+  }
 })();
 </script>
 </body>
