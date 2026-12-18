@@ -314,6 +314,35 @@ body { font-family: 'DM Sans', sans-serif; background: #f0f4f9; color: var(--tex
 .btn-ghost:hover { background: var(--border); }
 .btn-primary { flex: 1; padding: 11px; background: var(--blue); border: none; border-radius: 10px; font-family: 'DM Sans', sans-serif; font-size: 13px; font-weight: 600; color: white; cursor: pointer; transition: background 0.15s; }
 .btn-primary:hover { background: #1d4ed8; }
+
+/* v1.5: storage fault banner + backup card */
+.fault-banner { display: none; margin: 14px 16px 0; background: #fef2f2; border: 1.5px solid #fecaca; border-radius: 12px; padding: 12px 14px; color: #7f1d1d; font-size: 13px; }
+.fault-banner.visible { display: block; }
+.fault-title { font-weight: 700; margin-bottom: 4px; }
+.fault-sub { line-height: 1.45; margin-bottom: 6px; }
+.fault-list { margin: 0 0 10px 18px; font-size: 12px; line-height: 1.5; word-break: break-word; }
+.fault-btn, .backup-btn { font-family: 'DM Sans', sans-serif; font-size: 13px; font-weight: 600; color: white; background: var(--navy); border: none; border-radius: 10px; padding: 10px 16px; cursor: pointer; }
+.backup-body { padding: 16px 22px 18px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.backup-meta { font-size: 12px; color: var(--text-muted); }
+
+/* v1.5: minimal mobile header fix. Header wraps to two rows on phones:
+   logo + week arrows on top, the four tabs full-width below. */
+@media (max-width: 640px) {
+  .header { flex-wrap: wrap; height: auto; padding: 10px 12px; row-gap: 10px; column-gap: 8px; }
+  .logo { gap: 8px; min-width: 0; }
+  .logo-icon { width: 30px; height: 30px; font-size: 15px; }
+  .logo-text { font-size: 22px; letter-spacing: 1.5px; }
+  .week-nav { gap: 6px; }
+  .week-label { font-size: 9px; letter-spacing: 1px; }
+  .week-range { font-size: 16px; white-space: nowrap; }
+  .header-tabs { order: 3; flex: 1 0 100%; min-width: 0; }
+  .header-tab { flex: 1 1 0; min-width: 0; justify-content: center; padding: 7px 2px; font-size: 12px; gap: 3px; white-space: nowrap; letter-spacing: 0; }
+}
+@media (max-width: 360px) {
+  .header-tab { font-size: 11px; }
+  .logo-text { font-size: 19px; }
+  .week-info { display: none; }
+}
 </style>
 </head>
 <body>
@@ -339,6 +368,9 @@ body { font-family: 'DM Sans', sans-serif; background: #f0f4f9; color: var(--tex
     <button class="nav-btn" id="nextWeek">&#8250;</button>
   </div>
 </div>
+
+<!-- STORAGE FAULT BANNER (v1.5) -->
+<div class="fault-banner" id="faultBanner" role="alert"></div>
 
 <!-- SCHEDULE VIEW -->
 <div class="view active" id="view-schedule">
@@ -388,6 +420,20 @@ body { font-family: 'DM Sans', sans-serif; background: #f0f4f9; color: var(--tex
 <div class="view" id="view-settings">
   <div class="main">
     <div class="section-bar"><div class="section-title">Settings</div></div>
+    <div class="settings-card">
+      <div class="settings-card-header">
+        <div class="settings-card-icon">⬇</div>
+        <div>
+          <div class="settings-card-title">Backup</div>
+          <div class="settings-card-sub">Your data is stored only on this device. Download a copy of everything LiftBuddy has saved, exactly as stored.</div>
+        </div>
+      </div>
+      <div class="backup-body">
+        <button class="backup-btn" id="downloadBackupBtn" type="button">⬇ Download backup</button>
+        <div class="backup-meta">Persistent storage: <span id="persistStatus">checking…</span></div>
+        <div class="backup-meta">App version <span id="appVersion"></span></div>
+      </div>
+    </div>
     <div class="settings-card">
       <div class="settings-card-header">
         <div class="settings-card-icon">▶</div>
@@ -513,9 +559,10 @@ window.storage = (() => {
       const db = await openDB();
       return new Promise((res, rej) => {
         const req = db.transaction('kv','readonly').objectStore('kv').get(key);
-        req.onsuccess = () => req.result !== undefined
-          ? res({ key, value: req.result })
-          : rej(new Error('Key not found: ' + key));
+        // Missing key resolves null; only real IndexedDB failures reject.
+        // (Previously a missing key rejected too, so callers could not tell
+        // "first run" from "read failed".)
+        req.onsuccess = () => res(req.result !== undefined ? { key, value: req.result } : null);
         req.onerror = () => rej(req.error);
       });
     },
@@ -772,76 +819,169 @@ function weekLabel(dates) {
 
 /* ════════════════════════════════
    STORAGE (all via window.storage = IndexedDB)
+
+   Read-fault protection (v1.5):
+   readKey() reports 'missing' | 'ok' | 'fault'. Only 'missing' may seed
+   defaults. A key that failed to read, parse or validate is recorded in
+   storageFaults and writeKey() refuses to write it for the rest of the
+   session, so a bad read can never be followed by a destructive write.
 ════════════════════════════════ */
+const APP_VERSION = '1.5.0';
+const storageFaults = new Map(); // key -> reason
+
+const isPlainObj  = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isEntityArr = v => Array.isArray(v) && v.every(x => isPlainObj(x) && typeof x.id === 'string');
+const isRoutineArr = v => isEntityArr(v) && v.every(r => r.exercises === undefined || Array.isArray(r.exercises));
+const isCycleArr   = v => isEntityArr(v) && v.every(c => isPlainObj(c.days));
+
+function markFault(key, reason) {
+  storageFaults.set(key, reason);
+  console.error(`[LiftBuddy] ${key}: ${reason}. This record will not be overwritten.`);
+  renderFaultBanner();
+}
+
+async function readKey(key, isValid) {
+  let r;
+  try { r = await window.storage.get(key); }
+  catch (e) { markFault(key, 'read failed (' + (e && e.message || e) + ')'); return { status: 'fault' }; }
+  if (!r) return { status: 'missing' };
+  let data;
+  try { data = JSON.parse(r.value); }
+  catch { markFault(key, 'unreadable (not valid JSON)'); return { status: 'fault' }; }
+  if (isValid && !isValid(data)) { markFault(key, 'unexpected format'); return { status: 'fault' }; }
+  return { status: 'ok', data };
+}
+
+async function writeKey(key, data) {
+  if (storageFaults.has(key)) { console.warn(`[LiftBuddy] Not saving ${key}: it could not be read safely.`); return false; }
+  try { await window.storage.set(key, JSON.stringify(data)); return true; }
+  catch (e) { console.error(`[LiftBuddy] Save failed for ${key}:`, e); return false; }
+}
+
 async function loadRoutines() {
-  try { const r = await window.storage.get('liftbuddy:routines'); if (r) { routines = JSON.parse(r.value); return; } } catch {}
+  const r = await readKey('liftbuddy:routines', isRoutineArr);
+  if (r.status === 'ok') { routines = r.data; return; }
   routines = DEFAULT_ROUTINES.map(r => ({ ...r }));
-  await saveRoutines();
+  if (r.status === 'missing') await saveRoutines(); // genuine first run only
 }
-async function saveRoutines() {
-  try { await window.storage.set('liftbuddy:routines', JSON.stringify(routines)); } catch {}
-}
+async function saveRoutines() { await writeKey('liftbuddy:routines', routines); }
 async function loadCycles() {
-  try { const r = await window.storage.get('liftbuddy:cycles'); if (r) { cycles = JSON.parse(r.value); return; } } catch {}
-  cycles = [];
+  const r = await readKey('liftbuddy:cycles', isCycleArr);
+  cycles = r.status === 'ok' ? r.data : [];
 }
-async function saveCycles() {
-  try { await window.storage.set('liftbuddy:cycles', JSON.stringify(cycles)); } catch {}
-}
+async function saveCycles() { await writeKey('liftbuddy:cycles', cycles); }
 async function loadSettings() {
-  try { const r = await window.storage.get('liftbuddy:settings'); if (r) { settings = JSON.parse(r.value); return; } } catch {}
+  const r = await readKey('liftbuddy:settings', isPlainObj);
+  if (r.status === 'ok') settings = r.data;
 }
-async function saveSettings() {
-  try { await window.storage.set('liftbuddy:settings', JSON.stringify(settings)); } catch {}
-}
+async function saveSettings() { await writeKey('liftbuddy:settings', settings); }
 async function loadLastSession() {
-  try { const r = await window.storage.get('liftbuddy:lastsession'); if (r) { lastSession = JSON.parse(r.value); return; } } catch {}
-  lastSession = {};
+  const r = await readKey('liftbuddy:lastsession', isPlainObj);
+  lastSession = r.status === 'ok' ? r.data : {};
 }
-async function saveLastSession() {
-  try { await window.storage.set('liftbuddy:lastsession', JSON.stringify(lastSession)); } catch {}
-}
+async function saveLastSession() { await writeKey('liftbuddy:lastsession', lastSession); }
 async function loadWeights() {
-  try { const r = await window.storage.get('liftbuddy:weights'); if (r) { weights = JSON.parse(r.value); return; } } catch {}
-  weights = {};
+  const r = await readKey('liftbuddy:weights', isPlainObj);
+  weights = r.status === 'ok' ? r.data : {};
 }
 let weightSaveTimer = null;
-async function saveWeights() {
-  try { await window.storage.set('liftbuddy:weights', JSON.stringify(weights)); } catch {}
-}
+async function saveWeights() { await writeKey('liftbuddy:weights', weights); }
 function scheduleWeightSave() {
   clearTimeout(weightSaveTimer);
   weightSaveTimer = setTimeout(saveWeights, 600);
 }
 async function loadFormChecks() {
-  try {
-    const r = await window.storage.get('liftbuddy:formchecks');
-    if (r) {
-      formChecks = JSON.parse(r.value);
-      let changed = false;
-      Object.entries(DEFAULT_FORM_CHECKS).forEach(([k, v]) => {
-        if (!formChecks[k]) { formChecks[k] = v; changed = true; }
-      });
-      if (changed) await saveFormChecks();
-      return;
-    }
-  } catch {}
+  const r = await readKey('liftbuddy:formchecks', isPlainObj);
+  if (r.status === 'ok') {
+    formChecks = r.data;
+    let changed = false;
+    Object.entries(DEFAULT_FORM_CHECKS).forEach(([k, v]) => {
+      if (!formChecks[k]) { formChecks[k] = v; changed = true; }
+    });
+    if (changed) await saveFormChecks();
+    return;
+  }
   formChecks = { ...DEFAULT_FORM_CHECKS };
-  await saveFormChecks();
+  if (r.status === 'missing') await saveFormChecks(); // genuine first run only
 }
 let fcSaveTimer = null;
-async function saveFormChecks() {
-  try { await window.storage.set('liftbuddy:formchecks', JSON.stringify(formChecks)); } catch {}
-}
+async function saveFormChecks() { await writeKey('liftbuddy:formchecks', formChecks); }
 function scheduleFormCheckSave() {
   clearTimeout(fcSaveTimer);
   fcSaveTimer = setTimeout(saveFormChecks, 600);
 }
 async function loadWeek() {
-  try { const r = await window.storage.get('liftbuddy:week:' + toKey(getMondayOf(weekOffset))); assignments = r ? JSON.parse(r.value) : {}; } catch { assignments = {}; }
+  const r = await readKey('liftbuddy:week:' + toKey(getMondayOf(weekOffset)), isPlainObj);
+  assignments = r.status === 'ok' ? r.data : {};
 }
-async function saveWeek() {
-  try { await window.storage.set('liftbuddy:week:' + toKey(getMondayOf(weekOffset)), JSON.stringify(assignments)); } catch {}
+async function saveWeek() { await writeKey('liftbuddy:week:' + toKey(getMondayOf(weekOffset)), assignments); }
+
+/* ════════════════════════════════
+   FAULT BANNER + BACKUP (v1.5)
+════════════════════════════════ */
+function renderFaultBanner() {
+  const el = document.getElementById('faultBanner');
+  if (!el) return;
+  if (storageFaults.size === 0) { el.classList.remove('visible'); return; }
+  const items = [...storageFaults.entries()].map(([k, why]) => `<li><code>${k.replace(/</g, '&lt;')}</code>: ${why.replace(/</g, '&lt;')}</li>`).join('');
+  el.innerHTML = `<div class="fault-title">⚠ Some saved data couldn't be read</div>
+    <div class="fault-sub">LiftBuddy will not overwrite it. Changes to the items below won't be saved until this is fixed. Download a backup and keep it safe.</div>
+    <ul class="fault-list">${items}</ul>
+    <button class="fault-btn" type="button">⬇ Download backup</button>`;
+  el.querySelector('.fault-btn').addEventListener('click', downloadBackup);
+  el.classList.add('visible');
+}
+
+// Exports every record in the IndexedDB store exactly as stored (raw strings),
+// including malformed values, so nothing is lost or "cleaned" on the way out.
+async function buildBackup() {
+  const { keys } = await window.storage.list();
+  const records = [];
+  for (const key of [...keys].sort()) {
+    try {
+      const r = await window.storage.get(key);
+      records.push({ key, value: r ? r.value : null });
+    } catch (e) {
+      records.push({ key, value: null, readError: String(e && e.message || e) });
+    }
+  }
+  return {
+    format: 'liftbuddy-backup', formatVersion: 1, appVersion: APP_VERSION,
+    exportedAt: new Date().toISOString(),
+    source: { database: 'liftbuddy-db', store: 'kv' },
+    note: 'Each value is the raw stored string, byte-for-byte. Malformed values are included unchanged.',
+    recordCount: records.length, records,
+  };
+}
+
+async function downloadBackup() {
+  let backup;
+  try { backup = await buildBackup(); }
+  catch (e) { alert('Backup failed: could not open saved data (' + (e && e.message || e) + ').'); return; }
+  const json = JSON.stringify(backup, null, 2);
+  const stamp = backup.exportedAt.slice(0, 16).replace(/[:T]/g, '-');
+  const name = `liftbuddy-backup-${stamp}.json`;
+  const file = new File([json], name, { type: 'application/json' });
+  // Phones: the share sheet is the reliable "save to Files" path in installed PWAs.
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: 'LiftBuddy backup' }); return; }
+    catch (e) { if (e && e.name === 'AbortError') return; }
+  }
+  const url = URL.createObjectURL(file);
+  const a = document.createElement('a');
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+let persistStatus = 'checking…';
+async function requestPersistentStorage() {
+  try {
+    if (!(navigator.storage && navigator.storage.persist)) { persistStatus = 'not supported by this browser'; return; }
+    const granted = (await navigator.storage.persisted()) || (await navigator.storage.persist());
+    persistStatus = granted ? 'on (browser will not auto-clear)' : 'not granted (browser may clear data under storage pressure)';
+  } catch { persistStatus = 'unavailable'; }
+  const el = document.getElementById('persistStatus');
+  if (el) el.textContent = persistStatus;
 }
 
 /* ════════════════════════════════
@@ -857,6 +997,7 @@ document.querySelectorAll('.header-tab').forEach(btn => {
     document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
     document.getElementById('view-' + tab).classList.add('active');
     document.getElementById('weekNav').classList.toggle('hidden', tab !== 'schedule');
+    if (tab === 'schedule') renderCalendar(); // v1.5: pick up routine/cycle edits (e.g. deleted routines)
     if (tab === 'workouts') renderRoutines();
     if (tab === 'cycles')   renderCycles();
     if (tab === 'settings') renderSettings();
@@ -892,7 +1033,7 @@ function renderCalendar() {
   dates.forEach((d, i) => {
     const key = toKey(d);
     const a   = assignments[key] || getCycleAssignment(i);
-    if (a && a !== 'rest') wCount++;
+    if (a && a !== 'rest' && getRoutine(a)) wCount++;
     else if (a === 'rest') rCount++;
   });
   const uCount = 7 - wCount - rCount;
@@ -1276,6 +1417,7 @@ function renderCycles() {
       const slot=String(i+1),val=cycle.days[slot],r=val&&val!=='rest'?getRoutine(val):null,clr=r?getClr(r.colorId):null;
       if(!val) return `<div class="cycle-day-cell"><div class="cycle-day-label">D${i+1}</div><div class="cycle-day-pill empty">—</div></div>`;
       if(val==='rest') return `<div class="cycle-day-cell"><div class="cycle-day-label">D${i+1}</div><div class="cycle-day-pill rest">Rest</div></div>`;
+      if(!r) return `<div class="cycle-day-cell"><div class="cycle-day-label">D${i+1}</div><div class="cycle-day-pill empty" title="This workout was deleted">Deleted</div></div>`;
       return `<div class="cycle-day-cell"><div class="cycle-day-label">D${i+1}</div><div class="cycle-day-pill" style="background:${clr.color}1a;color:${clr.color};border:1.5px solid ${clr.color}40">${r.name}</div></div>`;
     }).join('');
     card.innerHTML = `<div class="cycle-card-header"><div class="cycle-card-title-row"><div class="cycle-card-name">${cycle.name}</div>${isDefault?'<div class="default-badge">★ Default</div>':''}</div>
@@ -1405,7 +1547,11 @@ async function migrateGroupData() {
 /* ════════════════════════════════
    INIT
 ════════════════════════════════ */
+document.getElementById('downloadBackupBtn').addEventListener('click', downloadBackup);
+document.getElementById('appVersion').textContent = APP_VERSION;
+
 (async () => {
+  requestPersistentStorage();
   await loadRoutines();
   await seedExercisesIfEmpty();
   await migrateGroupData();

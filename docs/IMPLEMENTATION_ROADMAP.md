@@ -30,10 +30,10 @@ Release verification runs in every phase (see "Every phase" at the end). There's
 **Scope.** All changes are to the current `index.html`:
 - Stop the overwrite on a read failure (D2): only seed when the key is actually missing; on a real error, show a banner and don't write.
 - Fix the Cycles crash after a routine is deleted (D4).
-- Add a **Download backup** button that dumps every `liftbuddy:*` key as JSON.
+- Add a **Download backup** button that dumps every stored record as JSON, raw and including malformed values.
 - Request `navigator.storage.persist()`.
 
-Optional, if the owner wants it usable on the phone in the meantime: a minimal header fix at 390px (D1).
+- A minimal mobile header overflow fix (D1). The owner approved it.
 
 **Not in scope:** the service worker, the data model, or any refactoring.
 
@@ -42,7 +42,9 @@ Optional, if the owner wants it usable on the phone in the meantime: a minimal h
 - The Cycles tab renders after a routine is deleted.
 - The backup file contains every key.
 
-**Verification.** Rerun the Phase 0 probe. Test on the phone via the deploy preview. The owner downloads a real backup, which becomes the O16 fixture.
+**Verification.** Rerun the Phase 0 probe. Test on the phone via the deploy preview. The owner downloads a real backup and keeps it locally. It is **not** committed (O16).
+
+**Status (2026-12-18):** implemented. See `tests/probe/phase15-verify.js` (31/31 passing) and the Phase 0 probe rerun. Awaiting GPT review before merge.
 
 ## Phase 2: Foundation and data durability
 **Scope.**
@@ -58,10 +60,12 @@ Optional, if the owner wants it usable on the phone in the meantime: a minimal h
 
 A minimal shell is enough: a debug screen listing the migrated data, so migration can be checked on the phone.
 
-**Dependencies.** The 1.5 fixture, plus answers to O4, O8, O9 and O16.
+**Dependencies.** Phase 1.5 shipped (backup format exists), plus answers to O4, O8 and O9. O16 is answered: synthetic fixtures in git, real data verified locally only.
 
 **Acceptance.**
-- The real-data fixture migrates with every count check passing.
+- Synthetic fixtures (including malformed and edge-case values) migrate with every count check passing. The owner's real backup passes `scripts/verify-migration.js` locally.
+- "Import v1 backup" on a preview runs the full migration from a scratch store and never writes `liftbuddy-db` (R5).
+- Undated v1 weights become `ImportedWeight` records, not sessions (R3).
 - A migration preview shows the owner the merged exercise list and the imported weights.
 - The v1 database is byte-identical before and after.
 - Corrupt or missing records go to safe mode or quarantine, never a silent overwrite.
@@ -79,11 +83,13 @@ A minimal shell is enough: a debug screen listing the migrated data, so migratio
 - Bottom nav (O14).
 - Week screen with planned/missed/partial/complete states.
 - Day view: slot alternative switching (O6), prefilled last weight (§6), ±stepper, ✓ saves immediately, optional per-set logging (O5, O12), Finish workout, reopen.
-- Plan screen: sequence editor, anchor, Shift plan from here, move/swap (O1–O3).
+- Plan screen: sequence editor, sequence position, Skip / Push back a day, move/swap (O1–O3), day rollover (§4, R1, R4).
+- **Routine editor on the new model** (slots, alternatives, required flags, target sets×reps) and **form-check URL editing**. v1 has both, so cutover can't remove them (R6). Full library management stays in Phase 5.
+- **Rollback readiness (R7):** the v1.6 rollback build, the roll-forward delta import, and a rehearsal.
 - History list (read-only plus reopen).
 - Settings: backup.
 
-Then the **cutover release**: v2 at `/`, migrating automatically on first launch.
+Then the **cutover release**: v2 at `/`, migrating automatically on first launch, once the rollback rehearsal has passed.
 
 **Dependencies.** Phase 2, plus answers to O1, O2, O3, O5, O6, O11, O12, O14 and O17.
 
@@ -92,16 +98,19 @@ Then the **cutover release**: v2 at `/`, migrating automatically on first launch
 - Every exercise shows its last weight.
 - Completing an exercise takes one tap when the weight is unchanged, two to three taps when it changes by 5 lb.
 - Auto-complete when all required slots are done.
-- A missed workout stays visible and the plan doesn't advance.
+- A missed workout stays visible and **the sequence pointer doesn't advance**; the same workout projects onto the next free day (R1).
+- Editing the sequence doesn't change any past day (R4).
 - Moving one day changes no other day.
-- Shift only moves sequence-generated days.
+- Push back a day only moves sequence days; pinned days stay put.
+- Every v1 editing capability exists in v2: routines, cycles→sequences, form checks (R6).
+- Rollback rehearsal: cut over → log → v1.6 shows the latest weight → roll forward → nothing lost (R7).
 - Editing a past session updates carryover correctly.
 
 **Verification.**
 - Unit tests for `schedule`, `session` and `carryover`: table-driven tests covering misses, moves, shifts, sequence edits, backfills and corrections.
 - E2E for the full logging loop on Chromium and WebKit.
 - Phone: one real gym session on the preview build, using a *copy* of real data (preview origin = separate storage), before the cutover merge.
-- The rollback path is tested once: redeploy v1 on a preview and confirm it opens the old data.
+- Rollback rehearsal per architecture §9.2 on a preview, using an imported synthetic backup (R5).
 
 ## Phase 4: Cloud sync and backup
 **Scope.**

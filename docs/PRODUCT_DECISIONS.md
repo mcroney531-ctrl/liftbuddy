@@ -54,12 +54,20 @@ Low friction, reliability and flexibility take priority over analytics, automati
 
 ---
 
+## Decided after Phase 1
+
+- **O13 (2026-12-18): approved.** Ship the Phase 1.5 stabilization hotfix to v1: no overwrite after read/parse failures, the Cycles crash fix, Download backup, persistent storage, and the minimal mobile header fix. Existing functionality and data formats are kept.
+- **O16 (2026-12-18): no real personal data in the repo.** Fixtures are synthetic or sanitized. Verifying migration against real data happens locally only (TECHNICAL_ARCHITECTURE §9.1).
+- **GPT architecture review at `c964c03`:** conditionally approved, with corrections R1–R7 (TECHNICAL_ARCHITECTURE §13). R6 changes the scope: routine editing must ship before cutover.
+
 ## Open: owner decision needed
 
 Each item has a recommendation. Nothing below is settled until the owner answers.
 
 | ID | Question | Recommendation | Blocks |
 |---|---|---|---|
+| **O1a** | After the same workout is missed several days in a row, record a miss on every day or only the first? | Only the first; later days show as unplanned (TECHNICAL_ARCHITECTURE §4.5). | Phase 3 |
+| **O1b** | Does a partial session use up the sequence step? | Yes. | Phase 3 |
 | **O1** | Is the sequence **one step per calendar day**, with Rest as a step? Or **workouts only**, placed on a training-day pattern such as Mon–Fri? | One step per day, Rest included. Existing 7-day cycles migrate one-to-one, and the model is easiest to predict. | Phase 3 |
 | **O2** | When a planned workout is missed, what does the app offer? | It stays on its date marked **missed**. Tapping it offers three actions: **Do it today** (move), **Shift plan from here** (L8) and **Skip**. No automatic action. | Phase 3 |
 | **O3** | Does "Shift plan from here" also move manually placed workouts? | No. Manual moves stay pinned to their dates. Only sequence-generated days shift. | Phase 3 |
@@ -72,8 +80,6 @@ Each item has a recommendation. Nothing below is settled until the owner answers
 | **O10** | Which cloud backend: Supabase or Firebase? (See TECHNICAL_ARCHITECTURE §7.) | **Supabase**, accepting that the free tier pauses after 7 days of low activity, or $25/mo for Pro. The alternative is Firebase, which doesn't pause but ties the local storage layer to the vendor. | Phase 4 |
 | **O11** | Weight step size and units. Also bodyweight lifts such as Pull-Ups. | lbs, ±5 buttons, tap to type any value. The weight field is optional, so a blank or "BW" entry still counts as completed. | Phase 3 |
 | **O12** | Does per-exercise logging record reps too? | Weight only by default (the "what did I use" question). Reps appear only in per-set mode. | Phase 3 |
-| **O13** | Ship a small **stabilization hotfix** to the current app before the rebuild? | **Yes:** stop the data-overwrite-on-read-failure bug (D2), fix the Cycles crash (D4), and add a **Download backup** button. It protects real data during the rebuild and gives us a real-data migration test file. | Now |
 | **O14** | Which destinations go in the bottom nav? | **Week · Plan · Library · History**, with Settings behind a gear on the Week screen. | Phase 3 |
 | **O15** | Deploy workflow: keep uploading by hand, or move to git pushes with Netlify deploy previews? | Git-based, with a pull request per phase. Each PR gets a preview URL to test on the phone before merging. | Phase 2 |
-| **O16** | May an export of your real data be committed to the private repo as a test fixture? | Yes, if you're comfortable with it. Otherwise keep it out of git and use it locally only. | Phase 2 |
 | **O17** | Keep target sets×reps on routine templates (shown or hidden)? | Keep them stored. Show them in the day view as a small hint. | Phase 3 |
