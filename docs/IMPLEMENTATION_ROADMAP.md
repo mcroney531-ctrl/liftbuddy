@@ -60,7 +60,12 @@ Release verification runs in every phase (see "Every phase" at the end). There's
   - Exercise entries are validated before migration runs.
   - Also: writes resolve only when the transaction commits, and the cycle editor labels deleted routines.
   - `phase15-verify.js` now has 44 checks. All pass on the fix. 10 of the new checks fail on `3c5464c`, which shows they reproduce the reported bugs.
-- **Remaining before merge:** GPT re-review of the fixes, then owner re-check on the new Deploy Preview.
+- **GPT re-review of `3a7ba7d`: changes required.** Four of the five original findings were resolved. The fifth (week saves) had one leftover path, and the review raised three new items. All are fixed:
+  - **Week saves:** a calendar picker is bound to the week it was opened from, and it closes without saving if the displayed week changes.
+  - **First run:** routines are written once, after their exercises are populated.
+  - **Startup lock:** the locked controls are set `inert`, so the keyboard is blocked as well as the mouse.
+  - `phase15-verify.js` now runs 49/49. The 5 new checks fail on `3a7ba7d`.
+- **Remaining before merge:** GPT re-review of round 2, then an owner re-check on the new Deploy Preview.
 
 ## Phase 2: Foundation and data durability
 **Scope.**

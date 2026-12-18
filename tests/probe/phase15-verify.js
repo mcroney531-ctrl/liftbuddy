@@ -439,6 +439,75 @@ async function syntheticDataset(browser) {
     await ctx.close();
   }
 
+
+  // ================= GPT re-review fixes (PR #2, round 2) =================
+
+  // Picker opened on week A must not act on week B after a slow navigation completes
+  {
+    const nextMon = (() => { const [y, m, d] = MON.split('-').map(Number); const x = new Date(y, m - 1, d + 7); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; })();
+    const NEXT = `liftbuddy:week:${nextMon}`, CUR = `liftbuddy:week:${MON}`;
+    const seed = { ...DATA, 'liftbuddy:settings': JSON.stringify({ cycleMode: false, defaultCycleId: 'cyc1' }), [NEXT]: JSON.stringify({ [nextMon]: 'back' }) };
+    for (const action of ['confirm', 'clear']) {
+      const { ctx, page } = await seededPage(browser, seed);
+      await page.evaluate(k => { const orig = window.storage.get.bind(window.storage); window.storage.get = async key => { if (key === k) await new Promise(r => setTimeout(r, 1500)); return orig(key); }; }, NEXT);
+      await page.click('#nextWeek'); // slow load of B starts
+      await page.locator('#calendarGrid .week-row').nth(0).locator('.week-panel-gear').click(); await page.waitForTimeout(100); // picker for A's Monday
+      const openedFor = await page.locator('#calDayLabel').textContent();
+      await page.waitForTimeout(1800); // B finishes loading while picker is open
+      const pickerStillOpen = await page.locator('#calBackdrop').evaluate(e => e.classList.contains('visible'));
+      // Fire the picker's handlers anyway (as a stale tap would)
+      if (action === 'confirm') await page.evaluate(() => document.querySelector('#calOptions .cal-option').click());
+      else await page.evaluate(() => document.getElementById('clearDayBtn').click());
+      await settle(page);
+      const db = await dumpDB(page);
+      log(`stale picker (${action}) after week change: closed, neither week modified`,
+        !pickerStillOpen && db[NEXT] === seed[NEXT] && db[CUR] === seed[CUR],
+        { openedFor, pickerStillOpen, cur: db[CUR], next: db[NEXT] });
+      await ctx.close();
+    }
+  }
+
+  // First run writes routines once, with exercises; an interrupted first run recovers next launch
+  {
+    const trap = fail => `(() => { let s; window.__routineWrites = 0; Object.defineProperty(window, 'storage', { configurable: true, get() { return s; }, set(v) {
+      const orig = v.set.bind(v); v.set = async (k, val) => { if (k === 'liftbuddy:routines') { window.__routineWrites++; if (${fail} && window.__routineWrites === 2) throw new Error('simulated 2nd write failure'); } return orig(k, val); }; s = v; } }); })();`;
+    {
+      const { ctx, page } = await freshPage(browser, { initScript: trap(false) });
+      await page.goto(URL); await settle(page);
+      const writes = await page.evaluate(() => window.__routineWrites);
+      const r = JSON.parse((await dumpDB(page))['liftbuddy:routines']);
+      log('first run: routines written once, already containing starter exercises', writes === 1 && r.find(x => x.id === 'chest').exercises.length === 18, { writes, chest: r.find(x => x.id === 'chest').exercises.length });
+      await ctx.close();
+    }
+    {
+      const { ctx, page } = await freshPage(browser, { initScript: trap(true) }); // a 2nd routines write fails, if there is one
+      await page.goto(URL); await settle(page);
+      await ctx.clearCookies();
+      const page2 = await ctx.newPage(); // next launch, same origin storage, no trap
+      await page2.goto(URL + 'manifest.json');
+      await page2.goto(URL); await settle(page2);
+      const r = JSON.parse((await dumpDB(page2))['liftbuddy:routines']);
+      log('first run interrupted after 1st write: next launch has starter exercises', r.find(x => x.id === 'chest').exercises.length === 18, { chest: r.find(x => x.id === 'chest').exercises.length });
+      await ctx.close();
+    }
+  }
+
+  // Startup lock also blocks keyboard (inert)
+  {
+    const { ctx, page } = await freshPage(browser, {
+      initScript: `(() => { let s; Object.defineProperty(window, 'storage', { configurable: true, get() { return s; }, set(v) {
+        const orig = v.get.bind(v); v.get = async k => { if (k === 'liftbuddy:settings') await new Promise(r => setTimeout(r, 2000)); return orig(k); }; s = v; } }); })();`,
+    });
+    await page.goto(URL); await page.waitForTimeout(400);
+    const during = await page.evaluate(() => { const t = document.querySelector('.header-tab[data-tab="cycles"]'); t.focus(); return { inert: t.closest('.header-tabs').inert, focused: document.activeElement === t }; });
+    await page.keyboard.press('Enter'); await page.waitForTimeout(100);
+    const opened = await page.evaluate(() => document.getElementById('view-cycles').classList.contains('active'));
+    await page.waitForTimeout(2300);
+    const after = await page.evaluate(() => { const t = document.querySelector('.header-tab[data-tab="cycles"]'); t.focus(); return { inert: t.closest('.header-tabs').inert, focused: document.activeElement === t }; });
+    log('startup lock blocks keyboard focus/activation, then releases', during.inert && !during.focused && !opened && !after.inert && after.focused, { during, opened, after });
+    await ctx.close();
+  }
+
   fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.pass).length;
   console.log(`\n${results.length - failed}/${results.length} passed`);

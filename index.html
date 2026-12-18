@@ -805,6 +805,7 @@ let activeTab   = 'schedule';
 
 let pickerMode      = 'calendar';
 let selectedDate    = null;
+let pickerWeekKey   = null; // week key the calendar picker was opened from
 let selectedCycleSlot = null;
 
 let editingRoutineId = null;
@@ -892,7 +893,8 @@ async function loadRoutines() {
   routinesLoadStatus = r.status;
   if (r.status === 'ok') { routines = r.data; routines.forEach(x => { if (x.exercises === undefined) x.exercises = []; }); return; }
   routines = DEFAULT_ROUTINES.map(r => ({ ...r }));
-  if (r.status === 'missing') await saveRoutines(); // genuine first run only
+  // First run: nothing is written here. seedExercisesIfEmpty() writes the routines once, with
+  // their exercises, so an interrupted first run is simply 'missing' again next launch.
 }
 async function saveRoutines() { await writeKey('liftbuddy:routines', routines); }
 async function loadCycles() {
@@ -952,6 +954,7 @@ async function loadWeek(monday = getMondayOf(0)) {
   if (seq !== weekLoadSeq) return false; // superseded by a newer navigation
   assignments = r.status === 'ok' ? r.data : {};
   assignmentsKey = key; displayedMonday = monday; pendingMonday = null;
+  if (pickerMode === 'calendar' && pickerWeekKey !== key) closeCalPicker();
   return true;
 }
 async function saveWeek() { if (assignmentsKey) await writeKey(assignmentsKey, assignments); }
@@ -1156,6 +1159,7 @@ function renderCalendar() {
 function openCalPicker(date, dayIdx) {
   pickerMode   = 'calendar';
   selectedDate = toKey(date);
+  pickerWeekKey = assignmentsKey;
   document.getElementById('calDayLabel').textContent = DAY_FULL[dayIdx] + ', ' + MONTHS[date.getMonth()] + ' ' + date.getDate();
   const current = assignments[selectedDate] || getCycleAssignment(dayIdx);
   buildPickerOptions(current);
@@ -1186,7 +1190,15 @@ function buildPickerOptions(current) {
   document.getElementById('restBtn').className = 'rest-option' + (current === 'rest' ? ' selected' : '');
 }
 
+// A calendar picker may only change the week it was opened from. If the displayed week
+// changed underneath it (e.g. a slow navigation finished), close it without saving.
+function pickerWeekIsStale() {
+  if (pickerMode !== 'calendar' || pickerWeekKey === assignmentsKey) return false;
+  closeCalPicker(); renderCalendar();
+  return true;
+}
 async function confirmPick(value) {
+  if (pickerWeekIsStale()) return;
   if (pickerMode === 'calendar') {
     assignments[selectedDate] = value;
     await saveWeek(); closeCalPicker(); renderCalendar();
@@ -1198,6 +1210,7 @@ async function confirmPick(value) {
 
 document.getElementById('restBtn').addEventListener('click', () => confirmPick('rest'));
 document.getElementById('clearDayBtn').addEventListener('click', async () => {
+  if (pickerWeekIsStale()) return;
   if (pickerMode === 'calendar') { delete assignments[selectedDate]; await saveWeek(); closeCalPicker(); renderCalendar(); }
   else { delete editCycleDays[String(selectedCycleSlot)]; closeCalPicker(); renderCycleEditorGrid(); }
 });
@@ -1567,7 +1580,7 @@ async function seedExercisesIfEmpty() {
       changed=true;
     }
   });
-  if(changed) await saveRoutines();
+  if(changed || routinesLoadStatus === 'missing') await saveRoutines(); // single first-run write
 }
 
 async function migrateGroupData() {
@@ -1584,6 +1597,8 @@ async function migrateGroupData() {
 /* ════════════════════════════════
    INIT
 ════════════════════════════════ */
+const bootLocked = () => document.querySelectorAll('.header-tabs, #weekNav, .view');
+bootLocked().forEach(el => { el.inert = true; }); // keyboard + pointer, until init finishes
 document.getElementById('downloadBackupBtn').addEventListener('click', downloadBackup);
 document.getElementById('appVersion').textContent = APP_VERSION;
 
@@ -1606,6 +1621,7 @@ document.getElementById('appVersion').textContent = APP_VERSION;
   } finally {
     // Unlock the UI. Keys that were never read stay unwritable (writeKey checks readKeys).
     document.body.classList.remove('booting');
+    bootLocked().forEach(el => { el.inert = false; });
   }
 })();
 </script>
