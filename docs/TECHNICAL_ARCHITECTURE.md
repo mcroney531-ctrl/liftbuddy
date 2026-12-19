@@ -5,6 +5,8 @@ This is a proposal for GPT's architectural review. Nothing here is built yet.
 **Review status:** GPT reviewed this at `c964c03` and conditionally approved it. The 7 required corrections (R1–R7) are written into the sections below and listed in §13. The architecture is still not authorized for implementation.
 It reconciles PRODUCT_DECISIONS.md (L# locked, O# open) with PHASE0_DISCOVERY.md (D# findings).
 
+**Design checkpoint (2026-12-19):** the owner-approved Week/Day guide (`docs/design/VISUAL_INTERACTION_GUIDE.md`, PRODUCT_DECISIONS L28–L35) is folded into §3, §5, §6.1, §7.1, §8 and §11. Its implications are listed in §14. It doesn't replace R1–R7, and it doesn't resolve any open sync, rollback or calendar question.
+
 The guiding constraint is a personal app with one user, one phone (maybe two devices), and a few hundred kilobytes of data per year. Anything that needs a server we run, a build toolchain we maintain, or a sync engine written from scratch has to justify itself.
 
 ---
@@ -98,6 +100,8 @@ Session    { id, date, routineId, routineSnapshot: {name, colorId, slots:[{id,nu
              finishedAt?, ...base }
 Entry      { id, sessionId, slotId, exerciseId, exerciseName,  // name snapshot
              weight?: number, sets?: [{weight?, reps?}], completedAt?, ...base }
+SessionDraft { id: date+routineId, date, routineId,                 // device-local, never synced (O19)
+             slots: { [slotId]: { exerciseId, weight?, sets? } }, updatedAt }
 Meta       { schemaVersion, migratedFrom?, lastBackupAt?, syncCursor? }
 ```
 
@@ -106,6 +110,9 @@ Decisions this encodes:
 - **History follows the exercise (L15):** entries reference `exerciseId`, not `routineId:name` as today.
 - **Weights are numbers.** Today they are strings, and they get parsed at migration.
 - **Entries are their own records, not an array inside the session.** That gives an immediate per-exercise save (L20), small writes, and per-entry conflict resolution in sync.
+- **Stable slot identity (L30, O6):** `Slot.id` is a UUID that survives renames, reordering and edits to the alternatives. Movement memory keys on `(routineId, slotId)`. Migration assigns one ID per v1 slot group and never regenerates it.
+- **Several entries per slot are allowed (O18):** a slot is *covered* when it has at least one completed, non-deleted entry. It counts once toward required progress however many entries it has.
+- **Drafts are not history (L32, L33):** what's selected and typed but not yet completed lives in `SessionDraft`. It is resumed when the Day screen reopens, it never creates a `Session` or `Entry`, and it never feeds carryover or movement memory. Completing an exercise writes the `Entry` (and the `Session`, if this is the first) in **one transaction**, then removes that slot from the draft.
 
 IndexedDB layout: one object store per record type. Indexes: `entries.by_exercise`, `entries.by_session`, `sessions.by_date`, `overrides.by_date`. All of the data fits in memory, so the app loads everything at boot and the indexes are only used for targeted reads.
 
@@ -181,6 +188,8 @@ finishedAt set                              → finished            (manual, L21
 - **Start:** the first completed entry creates the session. Opening the day view doesn't create one.
 - **Reopen and correct (L22):** edit or un-complete any entry and the status is re-derived. Clearing `finishedAt` reopens a manually finished session.
 - **Partial sessions** stay partial indefinitely. There is no closing ritual.
+- **Required vs optional (L34, O4):** only slots with `required: true` count. Optional and bonus entries are saved and shown, but they never change the required count, so progress can't exceed 100%. Bonus stays loggable after auto-complete, and returning to Week after auto-complete must not create a second session.
+- **The check is truthful (L33):** the Day card shows as completed only after the transaction for its entry has committed. A failed write leaves the card incomplete, keeps the draft, and shows a visible error. A pending cloud sync doesn't block the check (the local commit is the truth).
 - **Changing the workout on a date that already has a session:** the session keeps its snapshot. The new plan shows beside it and the session isn't destroyed. That edge case gets an E2E test.
 
 ## 6. Weight carryover
@@ -191,12 +200,26 @@ lastWeight(exerciseId) = weight of the most recent completed Entry for that exer
 ```
 
 - It's computed on read, not stored as a "last session" value. So **correcting** a past session updates carryover automatically when that session is the latest, and has no effect when it isn't. Backfilling an older date never overrides a newer value.
-- **Per-set entries:** use the top set (O5) for carryover. The day view shows the full previous line, for example "Last: 135 · 145 · 145".
+- **Per-set entries:** carryover is decided by O5, which is open. The current recommendation is the last completed working set, never silently the heaviest. The day view shows the full previous line, for example "Last: 135 · 145 · 145".
 - **Imported old values (R3, O9)** are **not** turned into sessions. They are kept as undated `ImportedWeight` fallback records:
   - Carryover order: the latest dated `Entry` for the exercise → otherwise its `ImportedWeight` → otherwise blank.
   - They never appear as a dated workout in History. Exercise detail lists them under "From the old app (undated)".
   - When the same exercise has several imported values (Chest vs Chest/Tri, `weights` vs `lastsession`), every value is kept with its source key. Which one feeds carryover is decided in the migration preview (O9).
 - A blank weight (bodyweight, O11) still counts as completed but never overwrites a numeric carryover.
+- **Switching alternatives (L31):** each alternative shows *its own* `lastWeight`. A draft weight typed for one alternative is never carried to another.
+
+### 6.1 Movement memory (O6, decided 2026-12-19)
+
+```
+lastExercise(routineId, slotId) =
+  exerciseId of the most recent completed Entry with entry.slotId = slotId
+  and session.routineId = routineId, ordered by session.date, then completedAt, then entry.id;
+  excluding deleted entries and drafts
+```
+- **Preselection when a Day opens:** if the session has a draft, use the draft's selection. Otherwise use `lastExercise`, if that exercise is still among the slot's current, non-archived alternatives. Otherwise use the slot's first available alternative.
+- Only a successfully saved **completion** changes it. Browsing or selecting an alternative doesn't.
+- Corrections (O18) and un-completing an entry re-derive it automatically, because it's computed on read like `lastWeight`.
+- **Migration:** v1 has no per-slot completion history, so nothing is seeded and each slot starts on its first listed alternative. If the owner's v1 data turns out to record a meaningful per-slot choice, it would be shown in the migration preview as a provenance-marked fallback (like `ImportedWeight`), never as a dated completion.
 
 ---
 
@@ -245,6 +268,8 @@ Row Level Security: `user_id = auth.uid()`. Clients write only through one Postg
 
 **When it runs:** app start, after each save (debounced about 2 s), on `visibilitychange→hidden`, and on `online`. There is no background sync (iOS doesn't support it).
 
+**Not synced:** `SessionDraft` stays on the device (O19, recommended). Movement memory and carryover need no sync of their own, because they're derived from synced entries.
+
 **Recovery.** On a new phone or after a reinstall, sign in and do a full pull (`cursor = 0`). "Restore from cloud" uses the same path. **Download / Import backup** (JSON) always stays available and doesn't depend on any vendor.
 
 **Preview deploys** point at a separate Supabase project. Previews are a different origin, so they can't see the production phone storage anyway.
@@ -260,6 +285,7 @@ Row Level Security: `user_id = auth.uid()`. Clients write only through one Postg
 5. `navigator.storage.persist()` is requested on first run.
 6. User-cleared values (form-check URLs) are stored as explicit empty values, never re-seeded (D5).
 7. Global `error` / `unhandledrejection` handlers show a visible error card instead of a blank page.
+8. **Save failures are visible (L33).** A write that fails or is refused is reported on screen at the moment it happens, and the UI never shows it as saved. This carries forward the v1.5 save banner. A draft write failing is reported too, because losing a draft silently would also mislead.
 
 ## 9. Migrating existing data, validation and rollback
 
@@ -314,14 +340,14 @@ Bottom nav: **Week · Plan · Library · History**. The gear on the Week header 
 
 | Screen | Purpose |
 |---|---|
-| **Week** (landing) | 7 rows showing planned / in-progress / complete / missed states. Swipe or arrows change the week. "Today" is highlighted. Tap a day to open Day. |
-| **Day** | Answers both core questions. Slots in order. Each slot shows the selected alternative (tap to switch), last weight prefilled, a ±5 stepper, tap the number to type, and ✓ to complete (saves immediately). Expand for per-set logging. "Finish workout". Move/swap/shift actions live in a day menu. |
+| **Week** (landing) | 7 compact day cards (L29) showing planned / in-progress / complete / missed states from saved records, with category accents. Swipe or arrows change the week. "Today" is highlighted in cobalt; rest is muted. Tap a day to open Day. Assign/move/swap/clear without opening a routine editor. |
+| **Day** | Answers both core questions (L30–L34). One card per slot, in order, with stable columns: slot label, selected exercise (tap to expand that card's alternatives, each with its own last weight), an always-visible − / value / + stepper with direct entry, the previous weight shown separately, and a right-side circle that saves on tap. A completed card turns navy with a green check, in place. Per-set detail and form check are on-demand secondary details. "Finish workout" is a small secondary action. Move/swap/shift actions live in a day menu. |
 | **Plan** | Edit sequences and the active sequence position (pointer). Skip and push back a day. Lists upcoming overrides. |
 | **Library** | Routines (slots, alternatives, required flags, target sets×reps) and Exercises (name, form-check URL, archive). |
 | **History** | Sessions by date (no charts). Tap to open and correct. Exercise detail lists that exercise's dated entries. |
 | **Settings** | Account and sync, backup/import, safe-mode tools, app version. |
 
-Styling: reuse the current colors and fonts with mobile-first layout rules. The visual redesign (deferred) only changes the skin.
+Styling: Week and Day follow the approved design guide (L35) and ship with the MVP (O20, recommended). The guide's hex values are starting tokens in one `tokens.css`; they are normalized for contrast when built. Plan, the routine editor and History need their own short design checkpoint before Phase 3 builds them (O21). Settings uses the same visual language.
 
 ## 12. Testing and release verification
 
@@ -344,3 +370,24 @@ Playwright is the only dev dependency (`devDependencies`, never shipped). It nee
 | R5 | No defined way to test migration across separate preview and production origins | Explicit "Import v1 backup" into a scratch store, plus a local Node verifier for real data | §9.1 |
 | R6 | Routine editing was scheduled after cutover, which would remove a feature v1 has | A routine editor (and form-check editing) moves into the Phase 3 cutover scope | IMPLEMENTATION_ROADMAP Phase 3 |
 | R7 | No recovery for workouts logged in v2 if a rollback happens | Prepared "v1.6" rollback build that reads v2's latest weights; both databases preserved; delta import on roll-forward; rehearsed before cutover | §9.2 |
+
+## 14. Week/Day design checkpoint: implications (2026-12-19)
+
+The design guide's §7 requirements, mapped to where this architecture handles them. These are requirements on the existing plan, not a parallel architecture.
+
+| Requirement (guide §7) | Handled by | Status |
+|---|---|---|
+| Stable routine slot identity for movement memory | `Slot.id` UUID kept across edits and migration (§3) | Designed |
+| Stable exercise identity for cross-routine weight memory, no false merges | `Exercise.id` (L14, L15), owner-reviewed merge list (O8) | Designed; O8 open |
+| Dated entries and session snapshots; past workouts survive routine changes | `Session.routineSnapshot`, `Entry.exerciseName`, frozen `DayRecord` (§3, §4.4, R4) | Designed |
+| Drafts separate from completed entries, resumed without inventing completions | `SessionDraft`, device-local (§3, §5, O19) | Designed; O19 open |
+| Movement recall from the last *completed* entry per slot; weight recall per exercise; deterministic order, deletions excluded, fallbacks | §6, §6.1 | Designed |
+| Undated migrated values aren't fabricated workouts | `ImportedWeight` (§6, R3, O9) | Designed; O9 open |
+| Status and visuals driven by persisted data and required flags; atomic related writes | Derived status (§5); entry + session in one transaction (§3) | Designed; O4 open |
+| Visible save/sync errors; a check means a committed local write | §5, §8 rule 8, §7.1 sync status | Designed |
+| Corrections keep historical identity | Correct vs Add another (O18); re-derived carryover and memory (§6, §6.1) | O18 open; edit/reopen UI needs design |
+| Bonus doesn't inflate progress; no duplicate session after auto-complete | §5 | Designed |
+| Sync, rollback and calendar semantics | R1, R2, R4, R7 unchanged; O1–O3, O10 still open | Unchanged by the design approval |
+| Preserve templates, slot groups, form-check links, existing data, routine editing | L12, L25, R6, §9 | Designed |
+| No real data or owner backups in the public repo | O16 | In force |
+
