@@ -1,0 +1,9 @@
+# Netlify build config.
+# Production (main → liftbuddyapp.netlify.app) serves v1 only: the v2 work-in-progress
+# folder is removed from production builds so it can't touch real data on that origin.
+# Deploy previews keep /v2/ (separate origin, separate storage) for phone testing.
+[build]
+  publish = "."
+
+[context.production]
+  command = "rm -rf v2"

@@ -79,6 +79,8 @@ _headers              no-store on sw.js
 
 Uploading by hand stops being workable at this file count. That is the main reason for O15 (git-based deploy).
 
+**Until cutover (Phase 2–3):** this layout lives under `v2/`, and v1 stays at `/`. `netlify.toml` removes `v2/` from production builds, so only deploy previews serve it. At cutover the `v2/` contents move to the root.
+
 ---
 
 ## 3. Data model

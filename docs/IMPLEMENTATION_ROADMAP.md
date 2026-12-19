@@ -104,6 +104,25 @@ A minimal shell is enough: a debug screen listing the migrated data, so migratio
 
 **Parallel track:** the owner + GPT design checkpoint for Plan, the routine editor and History (O21) runs alongside Phase 2 and doesn't block it.
 
+**Status (2026-12-19): authorized by the owner; in progress on PR #4.**
+- **Where v2 lives until cutover:** `/v2/`. `netlify.toml` deletes `v2/` from production builds, so production keeps serving v1 only and v2 can't touch real data on that origin. Deploy previews keep `/v2/`. They're a separate origin, so they're tested with "Import v1 backup".
+- **Slice 1, done:**
+  - `db.js`, with typed errors and read-only, never-create access to v1;
+  - IDs (UUIDv4, and RFC 4122 UUIDv5);
+  - validators, with quarantine;
+  - the pure v1→v2 migration, with the O4/O8/O9 owner decisions, a 28-day "matches v1" check and a single-transaction commit;
+  - the v1 backup import into a scratch area (R5);
+  - the escaping `html` tag;
+  - error cards and safe mode;
+  - v2 backup download;
+  - `scripts/verify-migration.mjs` for local real-data checks (O16).
+- **Tests:** unit tests `node --test tests/unit/*.test.js` (21, no dependencies). Browser test `tests/e2e/phase2-foundation.cjs` (12). The v1 suite is unchanged at 53/53.
+- **Remaining:**
+  - `sw.js`, the stamp script, `_headers`, and the manifest icon split;
+  - v2 backup import with a round-trip test;
+  - flush-on-hide, once drafts exist;
+  - CI, which needs Playwright approved as a dev dependency.
+
 **Acceptance.**
 - Synthetic fixtures (including malformed and edge-case values) migrate with every count check passing. The owner's real backup passes `scripts/verify-migration.js` locally.
 - "Import v1 backup" on a preview runs the full migration from a scratch store and never writes `liftbuddy-db` (R5).
