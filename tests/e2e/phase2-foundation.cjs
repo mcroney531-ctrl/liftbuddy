@@ -193,12 +193,14 @@ async function chooseAllConflicts(page) {
     const v1Controlled = await page.evaluate(() => !!(navigator.serviceWorker && navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL.includes('/v2/')));
     log('v1 at / is never controlled by the v2 service worker', !v1Controlled, { v1Controlled });
     await page.goto(V2); await settle(page);
+    const controlled = await page.evaluate(() => !!navigator.serviceWorker.controller);
+    const cached = await page.evaluate(async () => (await caches.keys()).filter(k => k.startsWith('liftbuddy-v2-shell-')).length);
     await ctx.setOffline(true);
-    let offlineOk = false;
+    let offlineOk = false, offlineErr = null;
     // (visiting v1 at / seeded v1 defaults, so /v2/ shows either the empty screen or a migration preview)
-    try { await page.reload(); offlineOk = await page.locator('#app >> text=/No LiftBuddy data on this device|Migration preview/').first().waitFor({ timeout: 10000 }).then(() => true, () => false); } catch (e) { offlineOk = false; }
+    try { await page.reload(); offlineOk = await page.locator('#app >> text=/No LiftBuddy data on this device|Migration preview/').first().waitFor({ timeout: 10000 }).then(() => true, () => false); } catch (e) { offlineErr = String(e.message || e).split('\n')[0]; }
     await ctx.setOffline(false);
-    log('offline launch of /v2/ after the first visit', offlineOk, { offlineOk });
+    log('offline launch of /v2/ after the first visit', offlineOk, { offlineOk, controlled, cached, offlineErr });
 
     const local = /^http:\/\/(127\.0\.0\.1|localhost)/.test(BASE) && process.env.LB_DIST !== 'none';
     if (local) {
