@@ -39,8 +39,13 @@ async function newPage(browser) {
 }
 const settle = p => p.waitForTimeout(500);
 // v2 renders after its modules load; on a remote preview that can take longer than a fixed wait
-const appReady = p => p.waitForFunction(() => { const a = document.getElementById('app'); return a && !/^\s*Loading…\s*$/.test(a.innerText); }, null, { timeout: 20000 }).then(() => settle(p));
-const gotoV2 = async (p, url = V2) => { await p.goto(url); await appReady(p); };
+const appReady = p => p.waitForFunction(() => { const a = document.getElementById('app'); return a && !/^\s*Loading…\s*$/.test(a.innerText); }, null, { timeout: 20000 })
+  .catch(async e => { throw new Error(`v2 never rendered at ${p.url()} :: ${(await p.locator('main').innerText().catch(() => '?')).slice(0, 300)} :: page errors ${JSON.stringify(p._errors || [])}`); })
+  .then(() => settle(p));
+// Wait for the DOM, not 'load': Netlify injects a toolbar into deploy previews whose third-party
+// requests can hold back 'load' indefinitely. Readiness is the app rendering (appReady).
+const NAV = { waitUntil: 'domcontentloaded' };
+const gotoV2 = async (p, url = V2) => { await p.goto(url, NAV); await appReady(p); };
 // /v2/ with no v2 data shows either the empty screen or (if v1 data exists) a migration preview
 const shellShown = page => page.locator('#app >> text=/No LiftBuddy data on this device|Migration preview/').first().waitFor({ timeout: 10000 }).then(() => true, () => false);
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.webp': 'image/webp' };
@@ -63,7 +68,7 @@ async function offlineByOutage(browser, distDir) {
   try {
     await page.goto(url); await settle(page);
     await page.evaluate(() => navigator.serviceWorker.ready);
-    await page.reload(); await appReady(page);
+    await page.reload(NAV); await appReady(page);
     out.controlled = await page.evaluate(() => !!navigator.serviceWorker.controller);
     server.closeAllConnections(); await new Promise(r => server.close(r));
     out.serverDown = await fetch(url).then(() => false, () => true);
@@ -102,7 +107,7 @@ async function chooseAllConflicts(page) {
     const commitEnabled = await page.locator('#commit').isEnabled();
     await page.click('#commit'); await settle(page);
     const dataShown = await page.locator('text=v2 data on this device').isVisible();
-    await page.reload(); await appReady(page);
+    await page.reload(NAV); await appReady(page);
     const persisted = await page.locator('text=v2 data on this device').isVisible();
     const after = await dumpV1(page);
     const meta = await v2Meta(page);
@@ -183,7 +188,7 @@ async function chooseAllConflicts(page) {
     await page.goto(BASE + 'manifest.json'); await seedV1(page, f.kv);
     await gotoV2(page); await chooseAllConflicts(page); await page.click('#commit'); await settle(page);
     await page.evaluate(() => new Promise(res => { const r = indexedDB.open('liftbuddy-v2'); r.onsuccess = e => { const db = e.target.result; const tx = db.transaction('routines', 'readwrite'); tx.objectStore('routines').put({ id: 'not-a-uuid', name: 'bad' }); tx.oncomplete = () => { db.close(); res(); }; }; }));
-    await page.reload(); await appReady(page);
+    await page.reload(NAV); await appReady(page);
     const shown = await page.locator('text=invalid record(s) set aside').isVisible();
     const still = await page.evaluate(() => new Promise(res => { const r = indexedDB.open('liftbuddy-v2'); r.onsuccess = e => { const db = e.target.result; const g = db.transaction('routines').objectStore('routines').get('not-a-uuid'); g.onsuccess = () => { const q = db.transaction('quarantine').objectStore('quarantine').getAll(); q.onsuccess = () => { db.close(); res({ original: !!g.result, quarantined: q.result.length }); }; }; }; }));
     log('invalid v2 record: reported, copied to quarantine, original left in place', shown && still.original && still.quarantined === 1, still);
@@ -309,7 +314,7 @@ async function chooseAllConflicts(page) {
     });
     const scopeOk = sw.supported && sw.scope && new URL(sw.scope).pathname === '/v2/';
     log('service worker registered with scope /v2/ only', scopeOk, sw);
-    await page.reload(); await appReady(page); // now controlled
+    await page.reload(NAV); await appReady(page); // now controlled
     await page.goto(BASE); await settle(page);
     const v1Controlled = await page.evaluate(() => !!(navigator.serviceWorker && navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL.includes('/v2/')));
     log('v1 at / is never controlled by the v2 service worker', !v1Controlled, { v1Controlled });
