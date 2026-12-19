@@ -82,9 +82,11 @@ function importControl(label = 'Import v1 backup file') {
 }
 // Choosing a source file invalidates the current preview at once (Commit disabled before any await).
 // Each import carries a generation: a slower, older read never installs a preview or writes scratch
-// after a newer import, or after a migration has been committed.
-let sourceGen = 0, committed = false;
+// after a newer import, or after a migration has been committed. While an import is active
+// (`importing` = its generation) no decision, recompute or Commit can act on the previous source.
+let sourceGen = 0, committed = false, importing = 0;
 const stale = my => my !== sourceGen || committed;
+function resetImports() { sourceGen++; importing = 0; committed = false; preview = null; } // after a verified Replace
 function wireImport() {
   const input = $('importFile');
   if (!input) return;
@@ -92,18 +94,22 @@ function wireImport() {
     const f = input.files[0]; input.value = ''; if (!f) return; // cleared so the same file can be chosen again
     if (preview && preview.committing) return;
     const my = ++sourceGen;
+    importing = my;
     if (preview) {
       preview.gen++; preview.pending = true; preview.result = null; // any in-flight recompute is now stale
       const btn = $('commit'); if (btn) { btn.disabled = true; btn.textContent = 'Reading file…'; }
+      app.querySelectorAll('[data-merge], [data-ex]').forEach(i => { i.disabled = true; });
     }
     try {
       const { kv, exportedAt, appVersion } = parseV1Backup(await f.text());
       if (stale(my)) return;
       await writeScratch(kv, { exportedAt, appVersion, fileName: f.name });
       if (stale(my)) return;
+      importing = 0;
       await startPreview(kv, { kind: 'imported backup', exportedAt });
     } catch (e) {
       if (stale(my)) return;
+      importing = 0;
       errorCard('Nothing was imported', e.message);
       if (preview) recompute(); // back to the previous source's preview
     }
@@ -142,12 +148,12 @@ async function recompute() {
   p.pending = true; p.result = null;
   const btn = $('commit'); if (btn) { btn.disabled = true; btn.textContent = 'Updating…'; }
   const m = await compute(p);
-  if (p !== preview || gen !== p.gen) return; // superseded by a newer change
+  if (p !== preview || gen !== p.gen || importing) return; // superseded by a newer change or a file being read
   p.pending = false; p.result = m;
   renderPreview(m);
 }
 function decide(kind, key, value) {
-  if (!preview || preview.committing) return;
+  if (!preview || preview.committing || importing) return;
   preview.decisions[kind][key] = value;
   recompute();
 }
@@ -191,7 +197,7 @@ function renderPreview(m) {
 
 async function commitClicked() {
   const p = preview, btn = $('commit');
-  if (!p || p.pending || p.committing || !p.result || !p.result.ready) return;
+  if (!p || importing || p.pending || p.committing || !p.result || !p.result.ready) return;
   p.committing = true; btn.disabled = true; btn.textContent = 'Saving…';
   app.querySelectorAll('input').forEach(i => { i.disabled = true; });
   try {
@@ -256,6 +262,7 @@ async function startReplace() {
     try {
       await clearIfMatches(parseV2Backup(await f.text())); // compare + delete in one transaction
     } catch (err) { return errorCard('Nothing was deleted', err.message); }
+    resetImports();
     renderEmpty();
   };
 }

@@ -381,6 +381,54 @@ async function chooseAllConflicts(page) {
     await ctx.close();
   }
 
+  // 11. Import lifecycle (review round 3): a decision made while a file loads can't re-enable Commit for
+  //     the old source; after a verified Replace, a new import works without reloading.
+  {
+    const { ctx, page } = await newPage(browser);
+    const mk = (name, routineName) => {
+      const r = JSON.parse(f.kv['liftbuddy:routines']); r[0].name = routineName;
+      const kv = { ...f.kv, 'liftbuddy:routines': JSON.stringify(r) };
+      const file = path.join(OUT, name);
+      fs.writeFileSync(file, JSON.stringify({ format: 'liftbuddy-backup', formatVersion: 1, recordCount: Object.keys(kv).length, records: Object.entries(kv).map(([key, value]) => ({ key, value })) }));
+      return file;
+    };
+    const firstName = () => page.evaluate(() => new Promise(res => { const r = indexedDB.open('liftbuddy-v2'); r.onsuccess = e => { const d = e.target.result; if (!d.objectStoreNames.contains('routines')) { d.close(); return res(null); }
+      const g = d.transaction('routines').objectStore('routines').getAll(); g.onsuccess = () => { d.close(); const x = g.result.find(y => y.order === 0); res(x ? x.name : null); }; }; }));
+    await gotoV2(page);
+    await page.setInputFiles('#importFile', mk('life-a.json', 'Life A')); await appReady(page); await chooseAllConflicts(page);
+    await page.evaluate(() => { const orig = File.prototype.text; File.prototype.text = function () { return new Promise(r => setTimeout(r, /slow/.test(this.name) ? 2000 : 0)).then(() => orig.call(this)); }; });
+    await page.setInputFiles('#importFile', mk('life-slow-b.json', 'Life B'));
+    // change a decision while B loads (dispatched directly, past the disabled input), let any recompute finish, try Commit
+    const during = await page.evaluate(async () => {
+      const cb = document.querySelector('[data-merge]'); cb.checked = !cb.checked; cb.dispatchEvent(new Event('change'));
+      const rb = [...document.querySelectorAll('[data-ex]')].find(x => !x.checked); if (rb) { rb.checked = true; rb.dispatchEvent(new Event('change')); }
+      await new Promise(r => setTimeout(r, 600));
+      const btn = document.getElementById('commit'); const disabled = btn.disabled; btn.click();
+      return { disabled, inputsDisabled: document.querySelector('[data-merge]').disabled };
+    });
+    await page.waitForTimeout(300);
+    const aNotCommitted = (await v2Meta(page)) === null;
+    await page.waitForTimeout(2000); await settle(page);
+    if (aNotCommitted) { await chooseAllConflicts(page); await page.click('#commit', { timeout: 5000 }).catch(() => {}); await settle(page); }
+    const bCommitted = await firstName();
+    log('a decision during a pending file read can\'t re-enable Commit; the old source is never committed',
+      during.disabled && during.inputsDisabled && aNotCommitted && bCommitted === 'Life B', { ...during, aNotCommitted, bCommitted });
+    // verified Replace, then a new import commits without a reload
+    await page.evaluate(() => { window.__noReload = true; });
+    page.once('dialog', d => d.accept('REPLACE'));
+    const [rdl] = await Promise.all([page.waitForEvent('download'), page.click('#reset')]);
+    const fileR = path.join(OUT, `life-replace-${Date.now()}.json`); await rdl.saveAs(fileR);
+    await page.setInputFiles('#confirmFile', fileR);
+    await page.locator('text=No LiftBuddy data on this device').waitFor({ timeout: 10000 }).catch(() => {});
+    await page.setInputFiles('#importFile', mk('life-c.json', 'Life C'));
+    await page.locator('#commit').waitFor({ timeout: 10000 }).catch(() => {});
+    await chooseAllConflicts(page); await page.click('#commit').catch(() => {}); await settle(page);
+    const cCommitted = await firstName();
+    const noReload = await page.evaluate(() => window.__noReload === true);
+    log('after a verified Replace, a new v1 import commits without reloading', cCommitted === 'Life C' && noReload, { cCommitted, noReload });
+    await ctx.close();
+  }
+
   // 7. Service worker: scoped to /v2/, never controls v1; offline launch; update waits for the user
   {
     const { ctx, page } = await newPage(browser);
