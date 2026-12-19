@@ -26,7 +26,7 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 | Stable `Slot.id` assigned at migration and kept through edits | §3, §14, O6 |
 | Device-local `SessionDraft` store (not synced) | §3, O19 |
 | Session + Entry + draft-slot removal in one transaction; the UI reports completion only after commit | §5.1, L33 |
-| Deterministic `Session`/`Entry` IDs; session snapshot includes each slot's alternatives | §3, §5.1 |
+| UUID IDs: UUIDv5 sessions (date + routine), UUIDv4-per-action entries via `pendingEntryId`; no overwrite on correction; session snapshot includes each slot's alternatives | §3, §5.1 |
 | `ImportedWeight` with provenance, `origin`, `observedAt`, `selectedForCarryover`; owner picks in the preview | §3, §6, O9 |
 | Validators, quarantine and safe mode | §8 |
 | Migration v1→v2: snapshot, transform, count validation, single transaction, v1 left untouched | §9 |

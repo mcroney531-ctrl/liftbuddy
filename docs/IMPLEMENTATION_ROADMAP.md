@@ -96,7 +96,8 @@ A minimal shell is enough: a debug screen listing the migrated data, so migratio
 
 **Dependencies (Phase 2 planning gate).**
 - Phase 1.5 shipped: the backup format exists.
-- **Owner answers to the migration decisions O4, O8 and O9 before Phase 2 is authorized.** O9 is now framed as an owner choice in the migration preview, not an automatic rule.
+- **O4, O8 and O9 are decided (2026-12-19).** The exercise merge list and any conflicting starting weights are confirmed by the owner in the migration preview.
+- **Phase 2 still needs explicit owner authorization**, given after PR #3's final review.
 - O16 is answered: synthetic fixtures go in git; real data is verified locally only.
 - O19 is decided, so the schema includes the device-local `SessionDraft` store.
 - The deterministic `Session`/`Entry` IDs and the atomic commit (architecture §5.1) are part of the Phase 2 data model.
@@ -145,7 +146,9 @@ Then the **cutover release**: v2 at `/`, migrating automatically on first launch
 - Phase 2.
 - Answers to O1, O2, O3, O11, O12 and O17. (O5, O6, O14, O18 and O20 are decided.)
 - The O21 design checkpoint for Plan, the routine editor and History, before those screens are built. It runs in parallel with Phase 2.
-- GPT review of the §4.6 move/swap correction before scheduling is built.
+- **Phase 3 implementation gates** (architecture §4.6 and §9.2). Specify and test these before building the parts they cover:
+  - **Scheduling:** assignment and replacement, moving pinned workouts, removing overrides, and `consumedAhead` across sequence edits and resets. The invariant holds across combined action sequences, including misses and rollover.
+  - **Rollback:** a one-time transfer per rollback against a baseline, an idempotent log import, and tests for repeated v1.6 launches and roll-forwards.
 
 **Acceptance.**
 - Opening the app shows today's planned workout within one tap.
