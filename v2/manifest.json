@@ -1,0 +1,15 @@
+{
+  "name": "LiftBuddy v2 (preview)",
+  "short_name": "LiftBuddy v2",
+  "description": "Personal workout planner and lifting memory aid",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#102963",
+  "background_color": "#F2F5FA",
+  "start_url": "./",
+  "scope": "./",
+  "icons": [
+    { "src": "../icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "../icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

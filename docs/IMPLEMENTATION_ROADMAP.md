@@ -104,6 +104,38 @@ A minimal shell is enough: a debug screen listing the migrated data, so migratio
 
 **Parallel track:** the owner + GPT design checkpoint for Plan, the routine editor and History (O21) runs alongside Phase 2 and doesn't block it.
 
+**Status (2026-12-19): authorized by the owner; in progress on PR #4.**
+- **Where v2 lives until cutover:** `/v2/`. The Netlify build (`scripts/build.mjs`, run from `netlify.toml`) leaves `v2/` out of production builds, so production keeps serving v1 only and v2 can't touch real data on that origin. Deploy previews keep `/v2/`. They're a separate origin, so they're tested with "Import v1 backup".
+- **Slice 1, done:**
+  - `db.js`, with typed errors and read-only, never-create access to v1;
+  - IDs (UUIDv4, and RFC 4122 UUIDv5);
+  - validators, with quarantine;
+  - the pure v1→v2 migration, with the O4/O8/O9 owner decisions, a 28-day "matches v1" check and a single-transaction commit;
+  - the v1 backup import into a scratch area (R5);
+  - the escaping `html` tag;
+  - error cards and safe mode;
+  - v2 backup download;
+  - `scripts/verify-migration.mjs` for local real-data checks (O16).
+- **Tests:** unit tests `node --test tests/unit/*.test.js` (21, no dependencies). Browser test `tests/e2e/phase2-foundation.cjs` (12). The v1 suite is unchanged at 53/53.
+- **Slice 2, done (owner approved Playwright and CI, 2026-12-19):**
+  - `playwright` 1.63.0 pinned as a dev dependency, with the lockfile committed.
+  - `.github/workflows/ci.yml` runs on every PR and on `main`:
+    - unit tests;
+    - the v2 browser tests on **mobile Chromium (Pixel 7)** and **mobile WebKit (iPhone 14)**;
+    - the v1 regression suite on Chromium.
+    - Tests run against `dist/`, the same files a deploy preview serves.
+  - `scripts/build.mjs` is the Netlify build. It publishes `dist/`: production gets the 5 v1 files only, and previews add `/v2/`. Test tooling is never published, and Netlify never downloads browsers.
+- **Slice 3, done:**
+  - **Service worker** `v2/sw.js`. It is served from `/v2/`, so its scope is `/v2/` and **it can never control v1 at `/`** (tested).
+    - The build stamps it with the commit SHA and the file list. It precaches the app shell.
+    - It never calls `skipWaiting()` on its own: the app shows **"Update ready"** and switches only when tapped (tested).
+    - Offline launch works after the first visit (tested).
+    - `_headers` sets `Cache-Control: no-store` on `/v2/sw.js`.
+    - Production builds contain no service worker and no `_headers`.
+  - **v2 manifest**, scoped to `/v2/`, with icons listed as `any` only. A real maskable icon needs a safe-zone asset (BACKLOG).
+  - **v2 backup restore:** into an empty v2 database only, in one transaction. Every record is validated first, and any invalid record refuses the whole file. The round trip export → delete → restore → export gives identical data (tested).
+- **Moved to Phase 3:** flush-on-hide. Phase 2 has no debounced writes. The first ones are Day-screen drafts, and the rule applies there (§8 rule 4).
+
 **Acceptance.**
 - Synthetic fixtures (including malformed and edge-case values) migrate with every count check passing. The owner's real backup passes `scripts/verify-migration.js` locally.
 - "Import v1 backup" on a preview runs the full migration from a scratch store and never writes `liftbuddy-db` (R5).

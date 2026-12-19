@@ -1,0 +1,186 @@
+// IndexedDB layer for v2 (TECHNICAL_ARCHITECTURE §3, §8, §9).
+// - liftbuddy-v2 is the only database v2 ever writes.
+// - liftbuddy-db (v1) is read-only: never written, never created, never version-bumped.
+// - "missing" (undefined) and "failed" (DbError thrown) are never the same thing.
+import { validateRecord } from './model/validate.js';
+export { parseV1Backup } from './migrate/backup-file.js';
+
+export const V2_DB = 'liftbuddy-v2';
+export const V1_DB = 'liftbuddy-db';
+const V2_VERSION = 1;
+
+export const RECORD_STORES = ['exercises', 'routines', 'sequences', 'seqstate', 'overrides', 'dayrecords', 'importedWeights', 'sessions', 'entries'];
+// drafts: device-local, never synced (O19). quarantine: invalid records, copied aside.
+// backups: raw v1 snapshot taken at migration. import_v1: scratch copy of an imported v1 backup (R5).
+const OTHER_STORES = ['drafts', 'quarantine', 'backups', 'import_v1'];
+
+export class DbError extends Error {
+  constructor(kind, message, cause) { super(message); this.name = 'DbError'; this.kind = kind; this.cause = cause; }
+}
+const req2p = (r, kind) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(new DbError(kind, String(r.error && r.error.message || r.error), r.error)); });
+const txDone = tx => new Promise((res, rej) => {
+  tx.oncomplete = () => res();
+  tx.onerror = () => rej(new DbError('write', String(tx.error && tx.error.message || tx.error), tx.error));
+  tx.onabort = () => rej(new DbError('write', 'transaction aborted' + (tx.error ? ': ' + tx.error.message : ''), tx.error));
+});
+
+let v2 = null;
+export function openV2() {
+  if (v2) return Promise.resolve(v2);
+  return new Promise((res, rej) => {
+    let r;
+    try { r = indexedDB.open(V2_DB, V2_VERSION); } catch (e) { rej(new DbError('open', String(e.message || e), e)); return; }
+    r.onupgradeneeded = () => {
+      const db = r.result;
+      for (const s of RECORD_STORES) {
+        const st = db.createObjectStore(s, { keyPath: 'id' });
+        if (s === 'entries') { st.createIndex('by_exercise', 'exerciseId'); st.createIndex('by_session', 'sessionId'); }
+        if (s === 'sessions') st.createIndex('by_date', 'date');
+        if (s === 'overrides' || s === 'dayrecords') st.createIndex('by_date', 'date', { unique: true });
+      }
+      for (const s of OTHER_STORES) db.createObjectStore(s, { keyPath: 'id' });
+      db.createObjectStore('meta'); // out-of-line key 'meta'
+    };
+    r.onblocked = () => rej(new DbError('blocked', 'Another LiftBuddy tab is holding an older version of the database open. Close it and reload.'));
+    r.onsuccess = () => { v2 = r.result; v2.onversionchange = () => { v2.close(); v2 = null; }; res(v2); };
+    r.onerror = () => rej(new DbError('open', String(r.error && r.error.message || r.error), r.error));
+  });
+}
+
+export async function get(store, key) {
+  const db = await openV2();
+  return req2p(db.transaction(store).objectStore(store).get(key), 'read'); // undefined = missing
+}
+export async function getMeta() { return get('meta', 'meta'); }
+
+// Reads every record store in ONE read-only transaction, validates each record,
+// and copies invalid ones to `quarantine` (never deleting or rewriting the original).
+export async function loadAll() {
+  const db = await openV2();
+  const tx = db.transaction([...RECORD_STORES, 'meta'], 'readonly');
+  const data = {}, invalid = [];
+  const reads = RECORD_STORES.map(s => req2p(tx.objectStore(s).getAll(), 'read').then(list => {
+    data[s] = [];
+    for (const rec of list) { const why = validateRecord(s, rec); if (why) invalid.push({ store: s, id: rec && rec.id, why, record: rec }); else data[s].push(rec); }
+  }));
+  const meta = req2p(tx.objectStore('meta').get('meta'), 'read');
+  await Promise.all([...reads, txDone(tx)]);
+  if (invalid.length) {
+    const qtx = db.transaction('quarantine', 'readwrite');
+    for (const q of invalid) qtx.objectStore('quarantine').put({ id: `${q.store}:${q.id}`, store: q.store, why: q.why, record: q.record, at: Date.now() });
+    await txDone(qtx);
+  }
+  return { meta: await meta, data, invalid };
+}
+
+/* ---------------- v1: read-only ---------------- */
+
+// Returns { kv } with every v1 record as stored (raw strings), or null if this
+// origin has no v1 database. Opening without a version never bumps it; if the
+// database doesn't exist, the upgrade is aborted so nothing is created.
+export async function readV1() {
+  if (indexedDB.databases) {
+    const list = await indexedDB.databases();
+    if (!list.some(d => d.name === V1_DB)) return null;
+  }
+  const db = await new Promise((res, rej) => {
+    const r = indexedDB.open(V1_DB);
+    let created = false;
+    r.onupgradeneeded = () => { created = true; r.transaction.abort(); };
+    r.onsuccess = () => res(r.result);
+    r.onerror = e => { if (created) { e.preventDefault(); res(null); } else rej(new DbError('open', 'Could not open the v1 database: ' + (r.error && r.error.message), r.error)); };
+  });
+  if (!db) return null;
+  try {
+    if (!db.objectStoreNames.contains('kv')) return { kv: {}, note: 'v1 database has no kv store' };
+    const tx = db.transaction('kv', 'readonly'), st = tx.objectStore('kv'), kv = {};
+    await new Promise((res, rej) => {
+      const c = st.openCursor();
+      c.onsuccess = () => { const cur = c.result; if (cur) { kv[String(cur.key)] = typeof cur.value === 'string' ? cur.value : JSON.stringify(cur.value); cur.continue(); } };
+      tx.oncomplete = res; tx.onerror = () => rej(new DbError('read', 'Reading v1 failed: ' + tx.error, tx.error)); tx.onabort = tx.onerror;
+    });
+    return { kv };
+  } finally { db.close(); }
+}
+
+/* ---------------- v1 backup import into scratch (R5) ---------------- */
+
+export async function writeScratch(kv, info) {
+  const db = await openV2();
+  const tx = db.transaction('import_v1', 'readwrite'), st = tx.objectStore('import_v1');
+  st.clear();
+  st.put({ id: 'import', kv, info, at: Date.now() });
+  await txDone(tx);
+}
+export async function readScratch() { const r = await get('import_v1', 'import'); return r || null; }
+
+/* ---------------- migration commit: ONE transaction ---------------- */
+
+export async function commitMigration(result, { sourceKv, source }) {
+  if (!result.ready) throw new Error('Migration is not ready to commit.');
+  const db = await openV2();
+  const stores = [...RECORD_STORES, 'meta', 'backups'];
+  const tx = db.transaction(stores, 'readwrite');
+  const done = txDone(tx);
+  const metaReq = tx.objectStore('meta').get('meta');
+  metaReq.onsuccess = () => {
+    if (metaReq.result) { tx.abort(); return; } // already migrated on this origin: write nothing
+    for (const [s, list] of Object.entries(result.records)) for (const rec of list) tx.objectStore(s).put(rec);
+    tx.objectStore('backups').put({ id: 'v1-at-migration', format: 'liftbuddy-backup', formatVersion: 1, source,
+      at: result.meta.migratedFrom.at, records: Object.entries(sourceKv).map(([key, value]) => ({ key, value })) });
+    tx.objectStore('meta').put({ ...result.meta, source }, 'meta');
+  };
+  try { await done; } catch (e) { if (!metaReq.result) throw e; throw new DbError('write', 'This device already has v2 data; nothing was written.'); }
+}
+
+/* ---------------- v2 backup (all stores, one read transaction) ---------------- */
+
+export async function exportV2() {
+  const db = await openV2();
+  const names = [...RECORD_STORES, 'drafts', 'backups', 'meta'];
+  const tx = db.transaction(names, 'readonly'), out = {};
+  await Promise.all([...names.filter(n => n !== 'meta').map(n => req2p(tx.objectStore(n).getAll(), 'read').then(v => { out[n] = v; })),
+    req2p(tx.objectStore('meta').get('meta'), 'read').then(m => { out.meta = m || null; }), txDone(tx)]);
+  return { format: 'liftbuddy-v2-backup', formatVersion: 1, exportedAt: new Date().toISOString(), stores: out };
+}
+
+// Restores a v2 backup into an EMPTY v2 database, in one transaction. Every record is
+// validated first; any invalid record refuses the whole import (nothing is written).
+export function parseV2Backup(text) {
+  let b;
+  try { b = JSON.parse(text); } catch { throw new Error('That file is not valid JSON.'); }
+  if (!b || b.format !== 'liftbuddy-v2-backup' || b.formatVersion !== 1 || !b.stores || typeof b.stores !== 'object')
+    throw new Error('That file is not a LiftBuddy v2 backup.');
+  if (!b.stores.meta || b.stores.meta.schemaVersion !== 2) throw new Error('The backup has no v2 schema information.');
+  const problems = [];
+  for (const s of RECORD_STORES) {
+    if (!Array.isArray(b.stores[s])) { problems.push(`${s}: missing`); continue; }
+    b.stores[s].forEach(r => { const why = validateRecord(s, r); if (why) problems.push(`${s} ${r && r.id}: ${why}`); });
+  }
+  for (const s of ['drafts', 'backups']) if (b.stores[s] !== undefined && !Array.isArray(b.stores[s])) problems.push(`${s}: not a list`);
+  if (problems.length) throw new Error('The backup has invalid records, so nothing was restored:\n' + problems.slice(0, 10).join('\n'));
+  return b;
+}
+export async function importV2(b) {
+  const db = await openV2();
+  const names = [...RECORD_STORES, 'drafts', 'backups', 'meta'];
+  const tx = db.transaction(names, 'readwrite');
+  const done = txDone(tx);
+  const metaReq = tx.objectStore('meta').get('meta');
+  metaReq.onsuccess = () => {
+    if (metaReq.result) { tx.abort(); return; } // never merge into existing data
+    for (const s of [...RECORD_STORES, 'drafts', 'backups']) for (const r of b.stores[s] || []) tx.objectStore(s).put(r);
+    tx.objectStore('meta').put(b.stores.meta, 'meta');
+  };
+  try { await done; } catch (e) { if (!metaReq.result) throw e; throw new DbError('write', 'This device already has v2 data; nothing was restored.'); }
+}
+
+// Deletes v2 data on this origin (preview testing only, behind a typed confirmation
+// and an automatic backup download in the UI). Never touches liftbuddy-db.
+export async function clearV2() {
+  const db = await openV2();
+  const names = [...RECORD_STORES, ...OTHER_STORES, 'meta'];
+  const tx = db.transaction(names, 'readwrite');
+  names.forEach(n => tx.objectStore(n).clear());
+  await txDone(tx);
+}

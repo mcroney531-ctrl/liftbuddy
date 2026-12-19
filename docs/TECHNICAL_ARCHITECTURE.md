@@ -79,6 +79,8 @@ _headers              no-store on sw.js
 
 Uploading by hand stops being workable at this file count. That is the main reason for O15 (git-based deploy).
 
+**Until cutover (Phase 2–3):** this layout lives under `v2/`, and v1 stays at `/`. The Netlify build (`scripts/build.mjs`) leaves `v2/` out of production builds, so only deploy previews serve it. At cutover the `v2/` contents move to the root.
+
 ---
 
 ## 3. Data model
@@ -457,6 +459,7 @@ A rollback means redeploying the v1 build. The risk is workouts logged in v2 bet
 - Updates: the new service worker installs in the background, and the app shows "Update ready: reload". It **never** calls `skipWaiting()` on its own, so code never changes in the middle of a session. Tapping the prompt sends `SKIP_WAITING` and reloads.
 - `_headers`: `Cache-Control: no-store` on `/sw.js`. Netlify's default `max-age=0, must-revalidate` is fine for everything else.
 - Registration: `register('/sw.js')`. No `?v=` query is needed once the version is stamped into the file itself.
+- **Until cutover:** v2's worker is `/v2/sw.js`, registered with scope `./`. A worker's scope can't be wider than its own folder, so it can't intercept v1 at `/`. At cutover it moves to `/sw.js`, and v1's broken blob worker (D7) goes with v1.
 - Manifest: split the 512 icon into separate `any` and `maskable` entries. Add `viewport-fit=cover` and safe-area padding (D8).
 
 ## 11. Mobile navigation and screens (L1, L4, L5, O14)

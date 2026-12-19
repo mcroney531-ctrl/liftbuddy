@@ -38,7 +38,7 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 | Global error boundary (no blank page) | D9 |
 | Backup export/import + round-trip test | §8, §12 |
 | `sw.js` with stamped version, update prompt, `_headers` | P2, §10 |
-| Manifest: separate `any`/`maskable` icons; `viewport-fit=cover` + safe-area padding | D8, D9 |
+| Manifest: separate `any`/`maskable` icons; `viewport-fit=cover` + safe-area padding (v2 manifest has `any` only; **a maskable icon needs a new asset with a safe zone**) | D8, D9 |
 | `node --test` + Playwright + GitHub Actions CI | §12 |
 | Netlify: build command, deploy previews | O15 |
 | Remove dead code (day-detail modal, calendar-grid CSS, drag handle) as screens are replaced | P6 |
