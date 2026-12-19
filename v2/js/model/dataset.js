@@ -11,13 +11,19 @@ export const RECORD_STORES = ['exercises', 'routines', 'sequences', 'seqstate', 
 const obj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const num = v => typeof v === 'number' && Number.isFinite(v);
 
+// A validator must report malformed input, never throw on it.
+export const safely = (label, f) => { try { return f(); } catch (e) { return [`${label}: malformed (${e && e.message || e})`]; } };
+
 /** @returns string[] problems (empty = valid). `records` maps store → array. */
-export function validateDataset(records, { requireAllStores = false } = {}) {
+export function validateDataset(records, opts) { return safely('records', () => checkDataset(records, opts)); }
+function checkDataset(records, { requireAllStores = false } = {}) {
   const problems = [];
   const p = (s, id, why) => problems.push(`${s}${id !== undefined ? ' ' + id : ''}: ${why}`);
   if (!obj(records)) return ['records: not an object'];
   for (const s of Object.keys(records)) if (!RECORD_STORES.includes(s)) p(s, undefined, 'unknown store');
-  const list = s => (Array.isArray(records[s]) ? records[s] : []);
+  // Cross-record checks below see only records that passed their own validator.
+  const valid = Object.fromEntries(RECORD_STORES.map(s => [s, []]));
+  const list = s => valid[s];
   for (const s of RECORD_STORES) {
     if (records[s] === undefined) { if (requireAllStores) p(s, undefined, 'missing'); continue; }
     if (!Array.isArray(records[s])) { p(s, undefined, 'not a list'); continue; }
@@ -26,7 +32,7 @@ export function validateDataset(records, { requireAllStores = false } = {}) {
       const why = validateRecord(s, r);
       if (why) { p(s, r && r.id, why); continue; }
       if (seen.has(r.id)) p(s, r.id, 'duplicate id (one record would replace the other)');
-      seen.add(r.id);
+      seen.add(r.id); valid[s].push(r);
     }
   }
   // unique dates (the by_date indexes are unique: a duplicate would abort the write)
@@ -65,7 +71,8 @@ export function validateDataset(records, { requireAllStores = false } = {}) {
 }
 
 /** meta record written by migration (and carried in v2 backups). @returns string[] problems */
-export function validateMeta(m) {
+export function validateMeta(m) { return safely('meta', () => checkMeta(m)); }
+function checkMeta(m) {
   if (!obj(m)) return ['meta: missing'];
   const out = [];
   if (m.schemaVersion !== 2) out.push('meta: schemaVersion is not 2');

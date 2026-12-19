@@ -75,5 +75,6 @@ export const validators = {
 
 export function validateRecord(store, r) {
   const v = validators[store];
-  return v ? v(r) : null;
+  if (!v) return null;
+  try { return v(r); } catch (e) { return `malformed (${e && e.message || e})`; }
 }

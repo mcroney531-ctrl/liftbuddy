@@ -136,3 +136,50 @@ test('B2: malformed v2 backups are refused whole', async () => {
     assert.throws(() => parseV2Backup(JSON.stringify(b)), /nothing was written|isn't supported/, name);
   }
 });
+
+// ---------- review round 2, finding 1 ----------
+test('R2-1: sessions and entries are refused as unsupported (GPT reproductions)', async () => {
+  const good = await validBackup();
+  const sid = '31111111-1111-4111-8111-111111111111';
+  const session = { id: sid, date: '2026-12-10', routineId: good.stores.routines[0].id, routineSnapshot: { slots: [null] }, updatedAt: 1, deleted: false };
+  const entry = { id: '41111111-1111-4111-8111-111111111111', sessionId: sid, slotId: '51111111-1111-4111-8111-111111111111', exerciseId: good.stores.exercises[0].id, completedAt: 1, sets: 'not a list', updatedAt: 1, deleted: false };
+  const a = clone(good); a.stores.sessions.push(session);
+  const b = clone(good); b.stores.sessions.push({ ...session, routineSnapshot: { slots: [] } }); b.stores.entries.push(entry);
+  for (const x of [a, b]) {
+    assert.ok(validateV2Backup(x).some(p => /can't restore (sessions|entries) yet/.test(p)), JSON.stringify(validateV2Backup(x)));
+    assert.throws(() => parseV2Backup(JSON.stringify(x)), /nothing was written/);
+  }
+});
+
+test('R2-1: a migrated backup must carry its complete v1 snapshot', async () => {
+  const good = await validBackup();
+  const empty = clone(good); empty.stores.backups = [];
+  assert.ok(validateV2Backup(empty).some(p => /snapshot taken at migration is missing/.test(p)));
+  const short = clone(good); short.stores.backups[0].records.pop();
+  assert.ok(validateV2Backup(short).some(p => /snapshot has \d+ records but the migration recorded/.test(p)));
+  const extra = clone(good); extra.stores.backups.push({ ...clone(good.stores.backups[0]), id: 'other' });
+  assert.ok(validateV2Backup(extra).some(p => /unknown backup record/.test(p)));
+});
+
+test('R2-1: malformed nested fields anywhere in a backup are reported, never thrown', async () => {
+  const good = await validBackup();
+  const paths = [];
+  const walk = (v, path) => {
+    if (path.length) paths.push(path);
+    if (path[1] === 'backups' && path.length >= 4) return; // snapshot records: one sample is enough
+    if (v && typeof v === 'object') for (const k of Object.keys(v)) walk(v[k], [...path, k]);
+  };
+  walk(good, []);
+  const bad = [null, 5, 'x', [], {}, [null]];
+  let tried = 0;
+  for (const path of paths) for (const val of bad) {
+    const b = clone(good);
+    let o = b; for (const k of path.slice(0, -1)) o = o[k];
+    if (JSON.stringify(o[path.at(-1)]) === JSON.stringify(val)) continue;
+    o[path.at(-1)] = val; tried++;
+    let res;
+    assert.doesNotThrow(() => { res = validateV2Backup(b); }, path.join('.'));
+    assert.ok(Array.isArray(res), path.join('.'));
+  }
+  assert.ok(tried > 1000, `only ${tried} mutations`);
+});

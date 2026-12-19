@@ -46,6 +46,8 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 ## Phase 3: MVP and cutover
 | Item | Ref |
 |---|---|
+| `inspectV2` validates the actual meta record (not just that one exists), and a v1 database with no `kv` store is classified as inconsistent, not absent (PR #4 review round 2, non-blocking) | §8 |
+| Full validation of sessions and entries (snapshot slots, entry slot references, set lists), replacing the Phase 2 rule that refuses any in a v2 backup | §3, §8 |
 | **Design checkpoint: Plan, routine editor, History** (before building them) | O21 |
 | `tokens.css` from the guide's proposed tokens, normalized for contrast | L35, O20 |
 | Bottom navigation: Week · Plan · Library · History, gear → Settings | O14 |

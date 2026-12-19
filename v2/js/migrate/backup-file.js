@@ -1,6 +1,6 @@
 // Backup file parsing. Pure; used by the app (import, restore, and again at the
 // database boundary) and by scripts/verify-migration.mjs.
-import { RECORD_STORES, validateDataset, validateMeta } from '../model/dataset.js';
+import { RECORD_STORES, validateDataset, validateMeta, safely } from '../model/dataset.js';
 
 const obj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -21,7 +21,9 @@ export function parseV1Backup(text) {
 }
 
 // Raw v1 snapshot kept in the v2 `backups` store ('v1-at-migration').
-export function validateV1Snapshot(s) {
+export const V1_SNAPSHOT_ID = 'v1-at-migration';
+export function validateV1Snapshot(s) { return safely('backups', () => checkV1Snapshot(s)); }
+function checkV1Snapshot(s) {
   const out = [];
   if (!obj(s) || typeof s.id !== 'string') return ['backups: record without an id'];
   if (s.format !== 'liftbuddy-backup' || s.formatVersion !== 1) out.push(`backups ${s.id}: not a v1 snapshot`);
@@ -37,10 +39,15 @@ export function validateV1Snapshot(s) {
 
 export const V2_BACKUP_STORES = [...RECORD_STORES, 'drafts', 'backups', 'meta'];
 
+// Stores this build can't create yet. Their full validation arrives with them (Phase 3); until then a
+// backup carrying any is from a newer or unknown build and is refused rather than guessed at.
+const NOT_YET = ['sessions', 'entries', 'drafts'];
+
 // v2 "Download v2 backup" file. formatVersion 1 is the only version: every store must be present
-// (the exporter always writes all of them). Phase 2 has no drafts, so a backup carrying drafts is
-// from an unknown build and is refused rather than guessed at. Returns problems (empty = valid).
-export function validateV2Backup(b) {
+// (the exporter always writes all of them), and a migrated dataset must carry its raw v1 snapshot.
+// Returns problems (empty = valid); malformed input is reported, never thrown.
+export function validateV2Backup(b) { return safely('backup', () => checkV2Backup(b)); }
+function checkV2Backup(b) {
   if (!obj(b) || b.format !== 'liftbuddy-v2-backup') return ['not a LiftBuddy v2 backup'];
   if (b.formatVersion !== 1) return [`backup format version ${b.formatVersion} isn't supported by this build`];
   if (!obj(b.stores)) return ['stores missing'];
@@ -49,16 +56,25 @@ export function validateV2Backup(b) {
   for (const s of V2_BACKUP_STORES) if (!(s in st)) out.push(`${s}: missing`);
   out.push(...validateMeta(st.meta));
   out.push(...validateDataset(Object.fromEntries(RECORD_STORES.map(s => [s, st[s]])), { requireAllStores: true }));
-  if (!Array.isArray(st.drafts)) out.push('drafts: not a list');
-  else if (st.drafts.length) out.push('drafts: this build has no drafts; the backup is from a newer or unknown build');
+  for (const s of NOT_YET) {
+    if (!Array.isArray(st[s])) { if (s === 'drafts') out.push('drafts: not a list'); continue; }
+    if (st[s].length) out.push(`${s}: this build can't restore ${s} yet; the backup is from a newer or unknown build`);
+  }
   if (!Array.isArray(st.backups)) out.push('backups: not a list');
   else {
     const ids = new Set();
     for (const s of st.backups) {
       out.push(...validateV1Snapshot(s));
       if (s && ids.has(s.id)) out.push(`backups ${s.id}: duplicate id`);
+      if (s && s.id !== V1_SNAPSHOT_ID) out.push(`backups ${s && s.id}: unknown backup record`);
       s && ids.add(s.id);
     }
+    // meta says this data was migrated, so the raw v1 snapshot taken at migration must be here, complete
+    const snap = st.backups.find(s => s && s.id === V1_SNAPSHOT_ID);
+    const claimed = st.meta && st.meta.migratedFrom && st.meta.migratedFrom.sourceRecords;
+    if (!snap) out.push('backups: the v1 snapshot taken at migration is missing');
+    else if (Array.isArray(snap.records) && Number.isInteger(claimed) && snap.records.length !== claimed)
+      out.push(`backups: the v1 snapshot has ${snap.records.length} records but the migration recorded ${claimed}`);
   }
   return out;
 }

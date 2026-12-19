@@ -211,7 +211,52 @@ async function chooseAllConflicts(page) {
     const staleFile = path.join(OUT, 'stale-v2-backup.json'); fs.writeFileSync(staleFile, JSON.stringify(stale));
     await page.setInputFiles('#confirmFile', staleFile); await settle(page);
     const staleRefused = (await v2Meta(page)) !== null && await page.locator("#errors >> text=doesn't match").first().isVisible();
-    await page.setInputFiles('#confirmFile', fileR); await settle(page);
+    // Another tab writes after the backup was made: the matching file no longer matches, nothing is deleted.
+    const original = JSON.parse(fs.readFileSync(fileR, 'utf8')).stores.routines[0];
+    const putRoutine = rec => page.evaluate(rec => new Promise(res => { const r = indexedDB.open('liftbuddy-v2'); r.onsuccess = e => { const d = e.target.result; const tx = d.transaction('routines', 'readwrite'); tx.objectStore('routines').put(rec); tx.oncomplete = () => { d.close(); res(); }; }; }), rec);
+    const routineName = () => page.evaluate(id => new Promise(res => { const r = indexedDB.open('liftbuddy-v2'); r.onsuccess = e => { const d = e.target.result; const g = d.transaction('routines').objectStore('routines').get(id); g.onsuccess = () => { d.close(); res(g.result && g.result.name); }; }; }), original.id);
+    await putRoutine({ ...original, name: 'Changed in another tab' });
+    const cards = await page.locator("#errors >> text=doesn't match").count();
+    await page.setInputFiles('#confirmFile', fileR);
+    await page.waitForFunction(n => document.querySelectorAll('#errors .card').length > 0 && [...document.querySelectorAll('#errors .card')].filter(c => /doesn't match/.test(c.innerText)).length > n, cards, { timeout: 10000 }).catch(() => {});
+    const interveningRefused = (await v2Meta(page)) !== null && (await routineName()) === 'Changed in another tab';
+    // Same race at the database: a write queued just before the check runs first, so the check refuses.
+    await putRoutine(original);
+    const raced = await page.evaluate(async id => {
+      const db = await import(new URL('js/db.js', location.href).href);
+      const backup = JSON.parse(JSON.stringify(await db.exportV2()));
+      const other = await new Promise(res => { const r = indexedDB.open('liftbuddy-v2'); r.onsuccess = () => res(r.result); });
+      const tx = other.transaction('routines', 'readwrite'); const st = tx.objectStore('routines');
+      const g = st.get(id); g.onsuccess = () => st.put({ ...g.result, name: 'Raced write' });
+      const write = new Promise(res => { tx.oncomplete = res; });
+      let outcome; try { await db.clearIfMatches(backup); outcome = 'deleted'; } catch (e) { outcome = e.message; }
+      await write; other.close();
+      return { outcome, meta: !!(await db.getMeta()) };
+    }, original.id);
+    const racedRefused = /another tab changed/.test(raced.outcome) && raced.meta && (await routineName()) === 'Raced write';
+    await putRoutine(original);
+    // Invariant for any timing: if the delete goes ahead, a write from another tab that started meanwhile
+    // must not have seen (and changed) the data first. One transaction guarantees it; compare-then-clear doesn't.
+    const serial = await page.evaluate(async id => {
+      const db = await import(new URL('js/db.js', location.href).href);
+      const backup = JSON.parse(JSON.stringify(await db.exportV2()));
+      const other = await new Promise(res => { const r = indexedDB.open('liftbuddy-v2'); r.onsuccess = () => res(r.result); });
+      const clearing = db.clearIfMatches(backup).then(() => 'deleted', e => e.message);
+      await new Promise(r => setTimeout(r, 10));
+      const sawRecord = await new Promise(res => { const tx = other.transaction('routines', 'readwrite'), st = tx.objectStore('routines'); let saw = false;
+        const g = st.get(id); g.onsuccess = () => { if (g.result) { saw = true; st.put({ ...g.result, name: 'Concurrent write' }); } }; tx.oncomplete = () => res(saw); });
+      const outcome = await clearing; other.close();
+      return { outcome, sawRecord };
+    }, original.id);
+    const serialOk = !(serial.outcome === 'deleted' && serial.sawRecord);
+    log('replace: a write from another tab between backup and delete makes it refuse; nothing deleted (UI and database race)', interveningRefused && racedRefused && serialOk, { interveningRefused, raced, serial });
+    if (serial.outcome === 'deleted') { // the delete won the race (legitimately): restore the device for the steps below
+      await page.evaluate(async t => { const db = await import(new URL('js/db.js', location.href).href); const tx = await new Promise(res => { const r = indexedDB.open('liftbuddy-v2'); r.onsuccess = () => res(r.result); });
+        await new Promise(res => { const w = tx.transaction(['routines'], 'readwrite'); w.objectStore('routines').clear(); w.oncomplete = res; }); tx.close(); await db.importV2(JSON.parse(t)); }, fs.readFileSync(fileR, 'utf8'));
+    }
+    await putRoutine(original);
+    await page.setInputFiles('#confirmFile', fileR);
+    await page.locator('text=No LiftBuddy data on this device').waitFor({ timeout: 10000 }).catch(() => {});
     const emptied = await page.locator('text=No LiftBuddy data on this device').isVisible() && (await v2Meta(page)) === null;
     log('replace deletes nothing until the downloaded backup is chosen and matches this device', keptAfterDownload && staleRefused && emptied, { keptAfterDownload, staleRefused, emptied });
     // a corrupted backup is refused and writes nothing
@@ -300,6 +345,38 @@ async function chooseAllConflicts(page) {
       res(g.result.some(x => [x.name, ...x.aliases].includes('Neutral Bar Overhead Ext.') && [x.name, ...x.aliases].includes('Neutral Bar Overhead Extension'))); }; }; }));
     log('rapid edits: Commit disabled while recomputing, no early commit, latest decisions committed (B4)',
       race.disabledDuring && !committedEarly && shownChecked && radiosKept && merged, { ...race, committedEarly, shownChecked, radiosKept, merged });
+    await ctx.close();
+  }
+
+  // 10. Source-file race (review round 2, finding 2): choosing a new backup disables Commit at once,
+  //     and a slow, older file read never replaces a newer one's preview.
+  {
+    const { ctx, page } = await newPage(browser);
+    const mk = (name, routineName) => {
+      const r = JSON.parse(f.kv['liftbuddy:routines']); r[0].name = routineName;
+      const kv = { ...f.kv, 'liftbuddy:routines': JSON.stringify(r) };
+      const file = path.join(OUT, name);
+      fs.writeFileSync(file, JSON.stringify({ format: 'liftbuddy-backup', formatVersion: 1, recordCount: Object.keys(kv).length, records: Object.entries(kv).map(([key, value]) => ({ key, value })) }));
+      return file;
+    };
+    const fileA = mk('race-a.json', 'From A'), fileB = mk('race-slow-b.json', 'From B'), fileC = mk('race-fast-c.json', 'From C');
+    await gotoV2(page);
+    await page.setInputFiles('#importFile', fileA); await appReady(page); await chooseAllConflicts(page);
+    const readyA = await page.locator('#commit').isEnabled();
+    // file reads: "slow" files take 2s, "fast" ones 100ms
+    await page.evaluate(() => { const orig = File.prototype.text; File.prototype.text = function () { const ms = /slow/.test(this.name) ? 2000 : /fast/.test(this.name) ? 100 : 0; return new Promise(r => setTimeout(r, ms)).then(() => orig.call(this)); }; });
+    await page.setInputFiles('#importFile', fileB);
+    const immediate = await page.evaluate(() => { const b = document.getElementById('commit'); const disabled = b.disabled; b.click(); return disabled; });
+    await page.setInputFiles('#importFile', fileC); // newer, faster
+    await page.waitForTimeout(2600); await settle(page);
+    const noCommit = (await v2Meta(page)) === null;
+    const routinesShown = await page.locator('#routinePreview').textContent().catch(() => ''); // collapsed <details>: textContent, not innerText
+    const showsC = /From C/.test(routinesShown) && !/From B|From A/.test(routinesShown);
+    const scratchC = await page.evaluate(() => new Promise(res => { const r = indexedDB.open('liftbuddy-v2'); r.onsuccess = e => { const d = e.target.result; const g = d.transaction('import_v1').objectStore('import_v1').get('import'); g.onsuccess = () => { d.close(); res(g.result && g.result.info.fileName); }; }; }));
+    await chooseAllConflicts(page); await page.click('#commit'); await settle(page);
+    const committedName = await page.evaluate(() => new Promise(res => { const r = indexedDB.open('liftbuddy-v2'); r.onsuccess = e => { const d = e.target.result; const g = d.transaction('routines').objectStore('routines').getAll(); g.onsuccess = () => { d.close(); res(g.result.find(x => x.order === 0).name); }; }; }));
+    log('new source file: Commit disabled at once; slow older read never replaces the newer preview; newest file committed',
+      readyA && immediate && noCommit && showsC && scratchC === 'race-fast-c.json' && committedName === 'From C', { readyA, immediateDisabled: immediate, noCommit, showsC, scratchC, committedName });
     await ctx.close();
   }
 

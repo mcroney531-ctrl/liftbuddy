@@ -1,7 +1,7 @@
 // LiftBuddy v2 — Phase 2 foundation shell.
 // Not the v2 app yet: a debug/migration screen that proves the data layer on the
 // phone (IMPLEMENTATION_ROADMAP Phase 2). Week/Day are built in Phase 3.
-import { openV2, inspectV2, loadAll, readV1, parseV1Backup, writeScratch, readScratch, commitMigration, exportV2, clearV2, parseV2Backup, importV2, DbError } from './db.js';
+import { openV2, inspectV2, loadAll, readV1, parseV1Backup, writeScratch, readScratch, commitMigration, exportV2, clearIfMatches, parseV2Backup, importV2, DbError } from './db.js';
 import { migrateV1 } from './migrate/v1-to-v2.js';
 import { toKey } from './model/dates.js';
 import { html, raw } from './ui/html.js';
@@ -80,16 +80,33 @@ function v1ReadFailed(e) {
 function importControl(label = 'Import v1 backup file') {
   return html`<label class="btn file">${label}<input type="file" id="importFile" accept="application/json,.json" hidden></label>`;
 }
+// Choosing a source file invalidates the current preview at once (Commit disabled before any await).
+// Each import carries a generation: a slower, older read never installs a preview or writes scratch
+// after a newer import, or after a migration has been committed.
+let sourceGen = 0, committed = false;
+const stale = my => my !== sourceGen || committed;
 function wireImport() {
   const input = $('importFile');
   if (!input) return;
   input.onchange = async () => {
-    const f = input.files[0]; if (!f) return;
+    const f = input.files[0]; input.value = ''; if (!f) return; // cleared so the same file can be chosen again
+    if (preview && preview.committing) return;
+    const my = ++sourceGen;
+    if (preview) {
+      preview.gen++; preview.pending = true; preview.result = null; // any in-flight recompute is now stale
+      const btn = $('commit'); if (btn) { btn.disabled = true; btn.textContent = 'Reading file…'; }
+    }
     try {
       const { kv, exportedAt, appVersion } = parseV1Backup(await f.text());
+      if (stale(my)) return;
       await writeScratch(kv, { exportedAt, appVersion, fileName: f.name });
-      startPreview(kv, { kind: 'imported backup', exportedAt });
-    } catch (e) { errorCard('Nothing was imported', e.message); }
+      if (stale(my)) return;
+      await startPreview(kv, { kind: 'imported backup', exportedAt });
+    } catch (e) {
+      if (stale(my)) return;
+      errorCard('Nothing was imported', e.message);
+      if (preview) recompute(); // back to the previous source's preview
+    }
   };
 }
 function renderEmpty() {
@@ -102,7 +119,7 @@ function renderEmpty() {
   wireImport();
   const r = $('restoreFile');
   r.onchange = async () => {
-    const f = r.files[0]; if (!f) return;
+    const f = r.files[0]; r.value = ''; if (!f) return;
     try { await importV2(parseV2Backup(await f.text())); }
     catch (e) { return errorCard('Nothing was restored', e.message); }
     try { await renderData(); }
@@ -187,7 +204,7 @@ async function commitClicked() {
     p.committing = false; renderPreview(p.result);
     return;
   }
-  preview = null;
+  preview = null; committed = true;
   try { await renderData(); }
   catch (e) { errorCard('The migration was saved, but this screen failed to draw', e.message + '. Reload to see your data.'); }
 }
@@ -235,12 +252,9 @@ async function startReplace() {
     <button class="btn" id="cancelReplace">Cancel</button></div>`);
   $('cancelReplace').onclick = () => { $('replaceStep').innerHTML = ''; };
   $('confirmFile').onchange = async e => {
-    const f = e.target.files[0]; if (!f) return;
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     try {
-      const b = parseV2Backup(await f.text());
-      const now = await exportV2();
-      if (JSON.stringify(b.stores) !== JSON.stringify(now.stores)) throw new Error('That file doesn\'t match the data on this device (it may be an older backup).');
-      await clearV2();
+      await clearIfMatches(parseV2Backup(await f.text())); // compare + delete in one transaction
     } catch (err) { return errorCard('Nothing was deleted', err.message); }
     renderEmpty();
   };

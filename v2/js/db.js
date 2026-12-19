@@ -193,12 +193,26 @@ export async function importV2(b) {
   await writeIntoEmpty({ records, backups: b.stores.backups, meta: b.stores.meta, what: 'restored' });
 }
 
-// Deletes v2 data on this origin (preview testing only, behind a typed confirmation
-// and an automatic backup download in the UI). Never touches liftbuddy-db.
-export async function clearV2() {
+// Deletes v2 data on this origin ONLY if it still matches `backup` exactly (the file the owner just
+// chose), checked and cleared in ONE read-write transaction: no other tab can write in between, so
+// nothing the backup doesn't contain can be deleted. Never touches liftbuddy-db.
+export async function clearIfMatches(backup) {
+  const problems = validateV2Backup(backup);
+  if (problems.length) throw new DbError('refused', 'That file isn\'t a valid v2 backup, so nothing was deleted:\n' + problems.slice(0, 5).join('\n'));
   const db = await openV2();
-  const names = [...RECORD_STORES, ...OTHER_STORES, 'meta'];
-  const tx = db.transaction(names, 'readwrite');
-  names.forEach(n => tx.objectStore(n).clear());
-  await txDone(tx);
+  const compared = [...RECORD_STORES, 'drafts', 'backups'];
+  const all = [...RECORD_STORES, ...OTHER_STORES, 'meta'];
+  const tx = db.transaction(all, 'readwrite');
+  const done = txDone(tx);
+  let refused = null;
+  const read = (n, f) => new Promise((res, rej) => { const r = f(tx.objectStore(n)); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  Promise.all([...compared.map(n => read(n, st => st.getAll())), read('meta', st => st.get('meta'))]).then(results => {
+    const current = Object.fromEntries(compared.map((n, i) => [n, results[i]]));
+    current.meta = results.at(-1) || null;
+    const differs = [...compared, 'meta'].filter(n => JSON.stringify(current[n]) !== JSON.stringify(backup.stores[n]));
+    if (differs.length) { refused = `That file doesn't match the data on this device (${differs.join(', ')} differ; it may be an older backup, or another tab changed the data). Nothing was deleted.`; tx.abort(); return; }
+    all.forEach(n => tx.objectStore(n).clear());
+  }).catch(e => { refused = `Checking the data failed (${e && e.message || e}). Nothing was deleted.`; try { tx.abort(); } catch {} });
+  try { await done; } catch (e) { throw refused ? new DbError('refused', refused) : e; }
+  if (refused) throw new DbError('refused', refused);
 }
