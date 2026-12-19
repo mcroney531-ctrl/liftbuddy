@@ -144,6 +144,37 @@ export async function exportV2() {
   return { format: 'liftbuddy-v2-backup', formatVersion: 1, exportedAt: new Date().toISOString(), stores: out };
 }
 
+// Restores a v2 backup into an EMPTY v2 database, in one transaction. Every record is
+// validated first; any invalid record refuses the whole import (nothing is written).
+export function parseV2Backup(text) {
+  let b;
+  try { b = JSON.parse(text); } catch { throw new Error('That file is not valid JSON.'); }
+  if (!b || b.format !== 'liftbuddy-v2-backup' || b.formatVersion !== 1 || !b.stores || typeof b.stores !== 'object')
+    throw new Error('That file is not a LiftBuddy v2 backup.');
+  if (!b.stores.meta || b.stores.meta.schemaVersion !== 2) throw new Error('The backup has no v2 schema information.');
+  const problems = [];
+  for (const s of RECORD_STORES) {
+    if (!Array.isArray(b.stores[s])) { problems.push(`${s}: missing`); continue; }
+    b.stores[s].forEach(r => { const why = validateRecord(s, r); if (why) problems.push(`${s} ${r && r.id}: ${why}`); });
+  }
+  for (const s of ['drafts', 'backups']) if (b.stores[s] !== undefined && !Array.isArray(b.stores[s])) problems.push(`${s}: not a list`);
+  if (problems.length) throw new Error('The backup has invalid records, so nothing was restored:\n' + problems.slice(0, 10).join('\n'));
+  return b;
+}
+export async function importV2(b) {
+  const db = await openV2();
+  const names = [...RECORD_STORES, 'drafts', 'backups', 'meta'];
+  const tx = db.transaction(names, 'readwrite');
+  const done = txDone(tx);
+  const metaReq = tx.objectStore('meta').get('meta');
+  metaReq.onsuccess = () => {
+    if (metaReq.result) { tx.abort(); return; } // never merge into existing data
+    for (const s of [...RECORD_STORES, 'drafts', 'backups']) for (const r of b.stores[s] || []) tx.objectStore(s).put(r);
+    tx.objectStore('meta').put(b.stores.meta, 'meta');
+  };
+  try { await done; } catch (e) { if (!metaReq.result) throw e; throw new DbError('write', 'This device already has v2 data; nothing was restored.'); }
+}
+
 // Deletes v2 data on this origin (preview testing only, behind a typed confirmation
 // and an automatic backup download in the UI). Never touches liftbuddy-db.
 export async function clearV2() {

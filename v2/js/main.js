@@ -1,7 +1,7 @@
 // LiftBuddy v2 — Phase 2 foundation shell.
 // Not the v2 app yet: a debug/migration screen that proves the data layer on the
 // phone (IMPLEMENTATION_ROADMAP Phase 2). Week/Day are built in Phase 3.
-import { openV2, getMeta, loadAll, readV1, parseV1Backup, writeScratch, readScratch, commitMigration, exportV2, clearV2, DbError } from './db.js';
+import { openV2, getMeta, loadAll, readV1, parseV1Backup, writeScratch, readScratch, commitMigration, exportV2, clearV2, parseV2Backup, importV2, DbError } from './db.js';
 import { migrateV1 } from './migrate/v1-to-v2.js';
 import { toKey } from './model/dates.js';
 import { html, raw } from './ui/html.js';
@@ -72,8 +72,16 @@ function renderEmpty() {
   show(html`<div class="card"><b>No LiftBuddy data on this device</b>
     <div class="sub">This build runs on its own web address, so it can't see the data in your installed app.
     In v1.5, use Settings → Download backup, then import that file here. It's copied into a scratch area
-    and migrated into the new database. Your v1 data isn't changed.</div>${importControl()}</div>`);
+    and migrated into the new database. Your v1 data isn't changed.</div>${importControl()}</div>
+    <div class="card"><b>Restore a v2 backup</b><div class="sub">A file from "Download v2 backup".</div>
+    <label class="btn file">Restore v2 backup<input type="file" id="restoreFile" accept="application/json,.json" hidden></label></div>`);
   wireImport();
+  const r = document.getElementById('restoreFile');
+  r.onchange = async () => {
+    const f = r.files[0]; if (!f) return;
+    try { await importV2(parseV2Backup(await f.text())); await renderData(); }
+    catch (e) { errorCard('Nothing was restored', e.message); }
+  };
 }
 
 /* ---------- migration preview + owner decisions (O4, O8, O9) ---------- */
@@ -142,5 +150,26 @@ async function renderData() {
   };
 }
 
+/* ---------- service worker: offline shell + explicit update (§10) ---------- */
+async function registerSW() {
+  if (!('serviceWorker' in navigator)) return;
+  let reloading = false;
+  const reg = await navigator.serviceWorker.register('sw.js', { scope: './' }); // scope stays /v2/
+  const offer = w => {
+    const box = document.getElementById('update');
+    box.hidden = false;
+    document.getElementById('updateBtn').onclick = () => w.postMessage({ type: 'SKIP_WAITING' });
+  };
+  if (reg.waiting && navigator.serviceWorker.controller) offer(reg.waiting);
+  reg.addEventListener('updatefound', () => {
+    const w = reg.installing;
+    w && w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w); });
+  });
+  // Reload only after the user chose to update (the new worker took control because of SKIP_WAITING).
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading && !document.getElementById('update').hidden) { reloading = true; location.reload(); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+}
+
 document.getElementById('build').textContent = BUILD;
+registerSW().catch(e => errorCard('Offline support could not start', e.message));
 boot().catch(e => errorCard('Startup failed', e.message));

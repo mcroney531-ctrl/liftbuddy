@@ -19,4 +19,5 @@ fieldset { border: 1px solid #e3e9f4; border-radius: 10px; margin: 10px 0 0; pad
 .slot { border-top: 1px solid #edf1f7; padding: 8px 0; } .slot.opt .slot-label { color: var(--muted); }
 .slot-label { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px; color: var(--cobalt); }
 .ex { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; } .ex .w { color: var(--muted); white-space: nowrap; }
+.card.update { border: 1.5px solid #b9c8f0; }
 details { margin-top: 8px; font-size: 13px; color: var(--muted); }

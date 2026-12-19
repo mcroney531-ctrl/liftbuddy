@@ -125,10 +125,16 @@ A minimal shell is enough: a debug screen listing the migrated data, so migratio
     - the v1 regression suite on Chromium.
     - Tests run against `dist/`, the same files a deploy preview serves.
   - `scripts/build.mjs` is the Netlify build. It publishes `dist/`: production gets the 5 v1 files only, and previews add `/v2/`. Test tooling is never published, and Netlify never downloads browsers.
-- **Remaining:**
-  - `sw.js` with a stamped version, `_headers`, and the manifest icon split;
-  - v2 backup import with a round-trip test;
-  - flush-on-hide, once drafts exist.
+- **Slice 3, done:**
+  - **Service worker** `v2/sw.js`. It is served from `/v2/`, so its scope is `/v2/` and **it can never control v1 at `/`** (tested).
+    - The build stamps it with the commit SHA and the file list. It precaches the app shell.
+    - It never calls `skipWaiting()` on its own: the app shows **"Update ready"** and switches only when tapped (tested).
+    - Offline launch works after the first visit (tested).
+    - `_headers` sets `Cache-Control: no-store` on `/v2/sw.js`.
+    - Production builds contain no service worker and no `_headers`.
+  - **v2 manifest**, scoped to `/v2/`, with icons listed as `any` only. A real maskable icon needs a safe-zone asset (BACKLOG).
+  - **v2 backup restore:** into an empty v2 database only, in one transaction. Every record is validated first, and any invalid record refuses the whole file. The round trip export → delete → restore → export gives identical data (tested).
+- **Moved to Phase 3:** flush-on-hide. Phase 2 has no debounced writes. The first ones are Day-screen drafts, and the rule applies there (§8 rule 4).
 
 **Acceptance.**
 - Synthetic fixtures (including malformed and edge-case values) migrate with every count check passing. The owner's real backup passes `scripts/verify-migration.js` locally.

@@ -153,6 +153,74 @@ async function chooseAllConflicts(page) {
     await ctx.close();
   }
 
+  // 6. v2 backup round trip: export → delete → restore → export gives identical stores; bad file refused
+  {
+    const { ctx, page } = await newPage(browser);
+    await page.goto(BASE + 'manifest.json'); await seedV1(page, f.kv);
+    await page.goto(V2); await settle(page); await chooseAllConflicts(page); await page.click('#commit'); await settle(page);
+    const grab = async () => { const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#dlV2')]); const p = path.join(OUT, `rt-${Date.now()}.json`); await dl.saveAs(p); return p; };
+    const fileA = await grab();
+    page.once('dialog', d => d.accept('REPLACE'));
+    await Promise.all([page.waitForEvent('download'), page.click('#reset')]); await settle(page);
+    const emptied = await page.locator('text=No LiftBuddy data on this device').isVisible();
+    // a corrupted backup is refused and writes nothing
+    const bad = JSON.parse(fs.readFileSync(fileA, 'utf8')); bad.stores.routines[0].id = 'nope';
+    const badFile = path.join(OUT, 'bad-v2-backup.json'); fs.writeFileSync(badFile, JSON.stringify(bad));
+    await page.setInputFiles('#restoreFile', badFile); await settle(page);
+    const refused = await page.locator('#errors >> text=Nothing was restored').first().isVisible() && (await v2Meta(page)) === null;
+    await page.setInputFiles('#restoreFile', fileA); await settle(page);
+    const restored = await page.locator('text=v2 data on this device').isVisible();
+    const fileB = await grab();
+    const A = JSON.parse(fs.readFileSync(fileA, 'utf8')).stores, B = JSON.parse(fs.readFileSync(fileB, 'utf8')).stores;
+    log('v2 backup round trip: restore into an empty device reproduces identical data', emptied && restored && JSON.stringify(A) === JSON.stringify(B), { emptied, restored });
+    log('corrupted v2 backup refused; nothing written', refused, { refused });
+    await ctx.close();
+  }
+
+  // 7. Service worker: scoped to /v2/, never controls v1; offline launch; update waits for the user
+  {
+    const { ctx, page } = await newPage(browser);
+    await page.goto(V2); await settle(page);
+    const sw = await page.evaluate(async () => {
+      if (!('serviceWorker' in navigator)) return { supported: false };
+      const reg = await Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(() => r(null), 8000))]);
+      return { supported: true, scope: reg && reg.scope };
+    });
+    const scopeOk = sw.supported && sw.scope && new URL(sw.scope).pathname === '/v2/';
+    log('service worker registered with scope /v2/ only', scopeOk, sw);
+    await page.reload(); await settle(page); // now controlled
+    await page.goto(BASE); await settle(page);
+    const v1Controlled = await page.evaluate(() => !!(navigator.serviceWorker && navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL.includes('/v2/')));
+    log('v1 at / is never controlled by the v2 service worker', !v1Controlled, { v1Controlled });
+    await page.goto(V2); await settle(page);
+    await ctx.setOffline(true);
+    let offlineOk = false;
+    // (visiting v1 at / seeded v1 defaults, so /v2/ shows either the empty screen or a migration preview)
+    try { await page.reload(); offlineOk = await page.locator('#app >> text=/No LiftBuddy data on this device|Migration preview/').first().waitFor({ timeout: 10000 }).then(() => true, () => false); } catch (e) { offlineOk = false; }
+    await ctx.setOffline(false);
+    log('offline launch of /v2/ after the first visit', offlineOk, { offlineOk });
+
+    const local = /^http:\/\/(127\.0\.0\.1|localhost)/.test(BASE) && process.env.LB_DIST !== 'none';
+    if (local) {
+      const swFile = path.join(process.env.LB_DIST || 'dist', 'v2', 'sw.js');
+      const original = fs.readFileSync(swFile, 'utf8');
+      try {
+        await page.goto(V2); await settle(page);
+        await page.evaluate(() => { window.__notReloaded = true; });
+        fs.writeFileSync(swFile, original.replace(/const VERSION = "([^"]+)"/, 'const VERSION = "$1-next"'));
+        await page.evaluate(() => navigator.serviceWorker.getRegistration().then(r => r.update()));
+        await page.locator('#update:not([hidden])').waitFor({ timeout: 10000 }).catch(() => {});
+        const prompted = await page.locator('#update').isVisible();
+        const stayed = await page.evaluate(() => window.__notReloaded === true);
+        await Promise.all([page.waitForEvent('load', { timeout: 10000 }).catch(() => null), page.click('#updateBtn').catch(() => {})]);
+        await settle(page);
+        const version = await page.evaluate(() => new Promise(res => { const ch = new MessageChannel(); ch.port1.onmessage = e => res(e.data); navigator.serviceWorker.controller.postMessage({ type: 'GET_VERSION' }, [ch.port2]); setTimeout(() => res(null), 3000); }));
+        log('new version: "Update ready" shown, no automatic reload; tapping it switches version', prompted && stayed && /-next$/.test(version || ''), { prompted, stayed, version });
+      } finally { fs.writeFileSync(swFile, original); }
+    }
+    await ctx.close();
+  }
+
   fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.pass).length;
   console.log(`\n${results.length - failed}/${results.length} passed`);
