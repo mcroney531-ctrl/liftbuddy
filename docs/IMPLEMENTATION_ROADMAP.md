@@ -69,7 +69,8 @@ Release verification runs in every phase (see "Every phase" at the end). There's
   - Every refused or failed write now shows a red banner pinned to the bottom of the screen. It names the record and gives Reload, Download backup and Dismiss buttons.
   - A later successful save of the same record clears the banner, because each save writes the whole record.
   - `phase15-verify.js` now runs 53/53. Three of the 4 new checks fail on `03717be`. The 4th, the banner clearing after a good save, passes trivially there because no banner exists.
-- **Remaining before merge:** GPT final review, then an owner re-check on the new Deploy Preview.
+- **GPT final review of `a5eddc1`: Approve with nits.** GPT reran its isolated failure scenario: the warning appears on a failed save, clears after a good save, and appears when a write to a protected record is refused. It inspected the new tests but did not rerun the full browser suite. Its one nit was to make clear that a backup exports saved data, not unsaved on-screen changes. Fixed by one added sentence in the save-failure banner; still 53/53.
+- **Remaining before merge:** owner phone verification on the Deploy Preview (5 steps), then the owner merges.
 
 ## Phase 2: Foundation and data durability
 **Scope.**

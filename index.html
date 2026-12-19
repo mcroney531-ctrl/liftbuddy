@@ -997,7 +997,7 @@ function renderSaveBanner() {
   const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
   const items = [...saveFailures.entries()].map(([k, why]) => `<li><code>${esc(k)}</code>: ${esc(why)}</li>`).join('');
   el.innerHTML = `<div class="fault-title">⚠ Your change was not saved</div>
-    <div class="fault-sub">What's on screen may not match what's stored on this device. Reload to see what was actually saved, and try again.</div>
+    <div class="fault-sub">What's on screen may not match what's stored on this device. Reload to see what was actually saved, and try again. A backup contains only saved data, not this unsaved change.</div>
     <ul class="fault-list">${items}</ul>
     <div class="save-actions"><button class="fault-btn" type="button" data-act="reload">↻ Reload</button><button class="fault-btn" type="button" data-act="backup">⬇ Download backup</button><button class="fault-btn" type="button" data-act="dismiss">Dismiss</button></div>`;
   el.querySelector('[data-act="reload"]').addEventListener('click', () => location.reload());
