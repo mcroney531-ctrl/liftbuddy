@@ -38,6 +38,37 @@ async function newPage(browser) {
   return { ctx, page };
 }
 const settle = p => p.waitForTimeout(500);
+// /v2/ with no v2 data shows either the empty screen or (if v1 data exists) a migration preview
+const shellShown = page => page.locator('#app >> text=/No LiftBuddy data on this device|Migration preview/').first().waitFor({ timeout: 10000 }).then(() => true, () => false);
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.webp': 'image/webp' };
+async function offlineByOutage(browser, distDir) {
+  const http = require('http');
+  const root = path.resolve(distDir);
+  const server = http.createServer((req, res) => {
+    let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    if (p.endsWith('/')) p += 'index.html';
+    const f = path.join(root, p);
+    if (!f.startsWith(root) || !fs.existsSync(f)) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream' });
+    res.end(fs.readFileSync(f));
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${server.address().port}/v2/`;
+  const ctx = await browser.newContext(target.contextOptions());
+  const page = await ctx.newPage();
+  const out = { offlineOk: false, mode: 'server stopped' };
+  try {
+    await page.goto(url); await settle(page);
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await page.reload(); await settle(page);
+    out.controlled = await page.evaluate(() => !!navigator.serviceWorker.controller);
+    server.closeAllConnections(); await new Promise(r => server.close(r));
+    out.serverDown = await fetch(url).then(() => false, () => true);
+    try { await page.reload(); out.offlineOk = await shellShown(page); } catch (e) { out.err = String(e.message || e).split('\n')[0]; }
+  } finally { server.closeAllConnections(); server.close(); await ctx.close(); }
+  out.offlineOk = out.offlineOk && out.controlled && out.serverDown;
+  return out;
+}
 async function chooseAllConflicts(page) {
   for (;;) {
     const names = await page.$$eval('input[type=radio][data-ex]', els => [...new Set(els.map(e => e.name))].filter(n => !document.querySelector(`input[name="${n}"]:checked`)));
@@ -193,14 +224,19 @@ async function chooseAllConflicts(page) {
     const v1Controlled = await page.evaluate(() => !!(navigator.serviceWorker && navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL.includes('/v2/')));
     log('v1 at / is never controlled by the v2 service worker', !v1Controlled, { v1Controlled });
     await page.goto(V2); await settle(page);
-    const controlled = await page.evaluate(() => !!navigator.serviceWorker.controller);
-    const cached = await page.evaluate(async () => (await caches.keys()).filter(k => k.startsWith('liftbuddy-v2-shell-')).length);
-    await ctx.setOffline(true);
-    let offlineOk = false, offlineErr = null;
-    // (visiting v1 at / seeded v1 defaults, so /v2/ shows either the empty screen or a migration preview)
-    try { await page.reload(); offlineOk = await page.locator('#app >> text=/No LiftBuddy data on this device|Migration preview/').first().waitFor({ timeout: 10000 }).then(() => true, () => false); } catch (e) { offlineErr = String(e.message || e).split('\n')[0]; }
-    await ctx.setOffline(false);
-    log('offline launch of /v2/ after the first visit', offlineOk, { offlineOk, controlled, cached, offlineErr });
+    // Offline launch. Locally we serve dist/ from a server this test owns and shut it down: a real outage,
+    // identical in every engine. (Playwright's WebKit offline emulation fails even service-worker-served
+    // navigations with "internal error", so it can't test this.) Against a remote URL, fall back to emulation.
+    const local0 = /^http:\/\/(127\.0\.0\.1|localhost)/.test(BASE) && process.env.LB_DIST !== 'none';
+    let offline;
+    if (local0) offline = await offlineByOutage(browser, process.env.LB_DIST || 'dist');
+    else {
+      await ctx.setOffline(true);
+      offline = { offlineOk: false, mode: 'emulated' };
+      try { await page.reload(); offline.offlineOk = await shellShown(page); } catch (e) { offline.err = String(e.message || e).split('\n')[0]; }
+      await ctx.setOffline(false);
+    }
+    log('offline launch of /v2/ after the first visit', offline.offlineOk, offline);
 
     const local = /^http:\/\/(127\.0\.0\.1|localhost)/.test(BASE) && process.env.LB_DIST !== 'none';
     if (local) {
