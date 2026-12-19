@@ -83,24 +83,28 @@ Uploading by hand stops being workable at this file count. That is the main reas
 
 ## 3. Data model
 
-Every record has `{ id, updatedAt, deleted }`. `id` is a UUID that never changes. `updatedAt` is a client timestamp in milliseconds. `deleted` is a soft-delete flag. Records are never hard-deleted. This shape is what makes Phase 4 sync an add-on rather than a rewrite.
+Every record has `{ id, updatedAt, deleted }`. `id` never changes. It is a UUID, except for `Session` and `Entry`, which use the deterministic IDs in §5.1 so that duplicates can't be created. `updatedAt` is a client timestamp in milliseconds. `deleted` is a soft-delete flag. Records are never hard-deleted. This shape is what makes Phase 4 sync an add-on rather than a rewrite.
 
 ```
 Exercise   { id, name, formCheckUrl?, archived, ...base }
 Routine    { id, name, colorId, slots: Slot[], archived, ...base }
 Slot       { id, num, label, note, required, exerciseIds: string[], targetSets?, targetReps? }
 Sequence   { id, name, steps: (routineId | 'rest')[], ...base }
-SeqState   { id:'active', sequenceId, pointer, lastRolloverDate, ...base }  // progression (R1)
+SeqState   { id:'active', sequenceId, pointer, consumedAhead: number[],   // progression (R1, §4.6)
+             lastRolloverDate, ...base }                                    // pointer = absolute occurrence no.
 Override   { id, date, value: routineId | 'rest' | 'none', ...base }        // manual pins, future dates
 DayRecord  { id, date, planned: routineId | 'rest' | 'none', source: 'sequence' | 'manual',
              stepIndex?, outcome: 'done' | 'partial' | 'missed' | 'rest' | 'skipped' | 'none', ...base } // frozen past (R4)
 ImportedWeight { id, exerciseId, weight, sourceKey, sourceKind: 'weights' | 'lastsession',
-             importedAt, ...base }                                            // undated v1 values (R3)
-Session    { id, date, routineId, routineSnapshot: {name, colorId, slots:[{id,num,label,required}]},
-             finishedAt?, ...base }
-Entry      { id, sessionId, slotId, exerciseId, exerciseName,  // name snapshot
-             weight?: number, sets?: [{weight?, reps?}], completedAt?, ...base }
-SessionDraft { id: date+routineId, date, routineId,                 // device-local, never synced (O19)
+             origin: 'migration' | 'rollback', observedAt?,                  // observedAt only for 'rollback' (§9.2)
+             selectedForCarryover: boolean, importedAt, ...base }            // undated v1 values (R3, O9)
+Session    { id: 'ses:'+date+':'+routineId, date, routineId,
+             routineSnapshot: {name, colorId, slots:[{id, num, label, required, exerciseIds, targetSets?, targetReps?}]},
+             finishedAt?, ...base }                                           // snapshot = the workout as started
+Entry      { id: sessionId+':'+slotId+':'+exerciseId, sessionId, slotId, exerciseId,
+             exerciseName,                                    // name snapshot
+             weight?: number, sets?: [{weight?, reps?}], completedAt, correctedFrom?, ...base }
+SessionDraft { id: date+':'+routineId, date, routineId,               // device-local, never synced (O19)
              slots: { [slotId]: { exerciseId, weight?, sets? } }, updatedAt }
 Meta       { schemaVersion, migratedFrom?, lastBackupAt?, syncCursor? }
 ```
@@ -112,7 +116,8 @@ Decisions this encodes:
 - **Entries are their own records, not an array inside the session.** That gives an immediate per-exercise save (L20), small writes, and per-entry conflict resolution in sync.
 - **Stable slot identity (L30, O6):** `Slot.id` is a UUID that survives renames, reordering and edits to the alternatives. Movement memory keys on `(routineId, slotId)`. Migration assigns one ID per v1 slot group and never regenerates it.
 - **Several entries per slot are allowed (O18):** a slot is *covered* when it has at least one completed, non-deleted entry. It counts once toward required progress however many entries it has.
-- **Drafts are not history (L32, L33):** what's selected and typed but not yet completed lives in `SessionDraft`. It is resumed when the Day screen reopens, it never creates a `Session` or `Entry`, and it never feeds carryover or movement memory. Completing an exercise writes the `Entry` (and the `Session`, if this is the first) in **one transaction**, then removes that slot from the draft.
+- **Drafts are not history (L32, L33, O19):** what's selected and typed but not yet completed lives in `SessionDraft`, a device-local store excluded from sync and the outbox. It is resumed when the Day screen reopens, it never creates a `Session` or `Entry`, and it never feeds carryover or movement memory. The commit rules and the rules for surviving template changes are in §5.1.
+- **`SessionDraft` is in the Phase 2 schema (O19).** It's a store in `liftbuddy-v2`, so it can join the same transaction as `entries` and `sessions`.
 
 IndexedDB layout: one object store per record type. Indexes: `entries.by_exercise`, `entries.by_session`, `sessions.by_date`, `overrides.by_date`. All of the data fits in memory, so the app loads everything at boot and the indexes are only used for targeted reads.
 
@@ -130,6 +135,8 @@ The first draft computed every date's workout from calendar distance to an ancho
 
 ### 4.1 Projection (today and future, pure function)
 
+*Superseded in part by §4.6, which adds `consumedAhead` so that moves and swaps can't shift other days. The version below is kept for the record.*
+
 ```
 project(fromDate = today, seqState, sequence, overrides):
   k = 0
@@ -146,7 +153,7 @@ project(fromDate = today, seqState, sequence, overrides):
 | A sequence-sourced **workout** day rolls over with **no** session (**missed**) | **none (L9)**. The same workout projects onto the next free day. |
 | A sequence-sourced **rest** day rolls over | +1 (rest "happens" by the day passing; assumes O1 = rest is a step) |
 | **Skip** (explicit, L8) | +1, and the day records `skipped` |
-| **Move** a sequence day to another date (L7) | +1 (the step leaves the queue), plus an Override on the target date |
+| **Move** a sequence day to another date (L7) | **Superseded by §4.6:** no pointer change at the move. The moved occurrence goes into `consumedAhead`, and both dates are pinned. |
 | Manual (override) day rolls over | none. Manual days never touch progression. |
 | Sequence edited or replaced | The pointer is mapped or reset by an explicit choice in the editor. Past days are unaffected (R4). |
 
@@ -155,7 +162,7 @@ project(fromDate = today, seqState, sequence, overrides):
 **Today** is projected live and only frozen at rollover. That way the pointer never moves mid-day, and completing today's workout doesn't change what today shows.
 
 ### 4.3 Explicit actions (L7, L8, O2, O3)
-- **Move/swap:** writes overrides on the dates involved only. Moving a sequence day takes its step out of the queue (pointer +1 at the move), so the same workout doesn't project twice. Swapping two future days pins both.
+- **Move/swap:** **superseded by §4.6.** As first written ("pointer +1 at the move"), moving a future day shifted unrelated days. §4.6 pins only the dates involved and consumes exactly their occurrences.
 - **Skip:** advances past the pointer's workout without doing it.
 - **Push back a day ("Shift plan from here"):** writes a `rest` override on the chosen date. Projection automatically moves every *sequence* day after it by one, and pinned manual days stay put (O3).
 - **Missed workout:** nothing automatic. The Day view on today shows "Chest (missed Mon)" and offers Do it today (default), Skip, or Move.
@@ -168,7 +175,46 @@ project(fromDate = today, seqState, sequence, overrides):
 - **O1a.** Repeated misses: after Chest is missed Mon–Wed, should Tue and Wed each record "missed Chest", or only Mon, with Tue and Wed shown as unplanned? Recommendation: record only the first miss per pointer position, so history isn't flooded with repeats.
 - **O1b.** Does a **partial** session count as using up the step? Recommendation: yes. You did that workout, just shorter.
 
-### 4.6 Mapping existing data
+### 4.6 Moves and swaps must not shift other days (L7). Revised after GPT's PR #3 review, a gate before scheduling is built
+
+**The problem with §4.1–4.3 as written.** An override "consumes no step", and a Move does "pointer +1 at the move". Both break L7:
+- **Moving the 4th upcoming workout** (Thu) to Sat leaves Thu un-pinned, so Thu takes the next step and every later sequence day shifts. Meanwhile "+1 at the move" removes *today's* step, not Thursday's.
+- **Pinning a workout onto a date that already had a sequence step** pushes that step and every later one back a day.
+
+**Correction (proposal, needs GPT review before Phase 3 scheduling).**
+- `pointer` is an **absolute occurrence number**: occurrence *n* is `steps[n mod len]`.
+- `SeqState.consumedAhead` lists future occurrences that have already been used up by explicit actions.
+
+```
+project(fromDate = today, seqState, sequence, overrides):
+  n = pointer
+  for each date d ≥ fromDate:
+    if override on d → planned(d) = override.value          (consumes no occurrence)
+    else:
+      while n ∈ consumedAhead: n++
+      planned(d) = occurrence n; n++                        (source 'sequence', stepOccurrence = n-1)
+```
+
+**Explicit actions.** Each one pins only the dates involved, and records exactly the occurrences it removes. No other date's projection can change:
+- **Move from date A to date B.** Let `occA` be the occurrence currently projected on A.
+  - **B is open or pinned:** pin B = A's workout, pin A = `none`, and add `occA` to `consumedAhead`.
+  - **B has its own sequence occurrence `occB`:** this is a **swap**. Pin A = B's workout and B = A's workout, and add both `occA` and `occB` to `consumedAhead`.
+  - Either way, every other date keeps the occurrence it had.
+- **Swap A and B:** as in the second case above. If one side is already pinned, only the side that came from the sequence adds its occurrence.
+- **Clear a sequence day:** pin it `none` and add its occurrence to `consumedAhead`. Nothing shifts. (Clearing to *shift* is "Push back a day", which is deliberate.)
+- **Push back a day (L8):** a `rest` override that consumes no occurrence, so every later *sequence* day moves by one. Pinned days stay (O3). This is the one action that shifts, and only on purpose.
+- **Skip:** add the pointer's next unconsumed occurrence to `consumedAhead`, which normally just advances `pointer`.
+
+**Rollover.**
+- For each past day, the projection *from the state before that day* is frozen into a `DayRecord`, as before.
+- A sequence-sourced day that was **done, partial or rest** advances `pointer` past its occurrence, then past any entries in `consumedAhead`, which are pruned once behind the pointer.
+- **Missed (L9):** the pointer stays. Only *unpinned* later days re-project. Pinned, moved and swapped days keep their dates. Occurrences consumed by earlier moves stay consumed, so a moved workout is never projected twice.
+
+**Unchanged:** R1 (missed workouts don't advance the sequence), R4 (frozen history) and O3 (pins don't shift).
+
+**Tests:** table-driven `schedule` unit tests assert that, for every Move, Swap and Clear, the projection of every non-involved date over the next 28 days is identical before and after.
+
+### 4.7 Mapping existing data
 - Current cycle (Days 1–7) → a 7-step `Sequence`. `SeqState.pointer` is set so that **today** projects the same workout the current app shows today. `lastRolloverDate` = yesterday.
 - Current week assignments for **past** dates → `DayRecord`s with `source:'manual'` and outcome `none` (v1 has no completion data). Assignments for **today and later** → `Override`s.
 - Cycle Mode off → no `SeqState`. Overrides only, which matches today's view.
@@ -192,19 +238,65 @@ finishedAt set                              → finished            (manual, L21
 - **The check is truthful (L33):** the Day card shows as completed only after the transaction for its entry has committed. A failed write leaves the card incomplete, keeps the draft, and shows a visible error. A pending cloud sync doesn't block the check (the local commit is the truth).
 - **Changing the workout on a date that already has a session:** the session keeps its snapshot. The new plan shows beside it and the session isn't destroyed. That edge case gets an E2E test.
 
+### 5.1 Session, entry and draft identity (GPT PR #3 review)
+
+**One atomic commit.** Checking a slot runs a single IndexedDB `readwrite` transaction over `sessions`, `entries` and `drafts` (plus `outbox` from Phase 4). In that one transaction it:
+1. Creates the `Session` with its snapshot if it doesn't exist, or bumps it.
+2. Puts the `Entry`.
+3. Removes that slot from the `SessionDraft`.
+
+The check shows only after `oncomplete`. If the transaction aborts, none of the three happened: the card stays incomplete, the draft is intact, and the error is visible (§8 rule 8).
+
+**No duplicates.**
+- **Deterministic IDs:** `Session.id = ses:<date>:<routineId>`, and `Entry.id = <sessionId>:<slotId>:<exerciseId>`. A second tap, a retried write after a reload, or the same completion on two devices writes the *same* record (`put` is idempotent) instead of a new one. Inside the transaction an existing session is read first, so its snapshot is never replaced.
+- **Rapid taps:** each slot's check control ignores input while its transaction is pending. Even without that lock, the deterministic ID makes a second write an update, not a duplicate.
+- **Navigation and reloads:** opening, leaving or reopening Day writes nothing except draft updates. Only a completion creates a session, so repeated navigation can't create one.
+- **One workout per routine per date** is the supported model. Doing the same routine twice on one day isn't supported in the MVP. The second set of work is logged with **Add another exercise** or corrections in the same session.
+
+**Corrections (O18).**
+- **Correct weight or sets on the same exercise** updates the entry in place.
+- **Correct to a different exercise** runs in one transaction: it tombstones the old entry (`deleted: true`) and creates the new entry with its own deterministic ID and `correctedFrom = <old id>`. History keeps the trail, and movement and weight memory re-derive (§6, §6.1).
+- **Add another exercise** creates a second entry for the slot. The slot is covered once.
+- **Un-complete** tombstones the entry. It is excluded everywhere, and the slot's draft is restored from the entry's values.
+
+**What Day renders, per slot.**
+1. **A completed slot** renders its **saved entries**: their exercise, weight and sets. It never shows a freshly calculated selection.
+2. **An incomplete slot with a draft** renders the draft's exercise and weight.
+3. **Otherwise** it shows the preselection (§6.1) and that exercise's `lastWeight` (§6).
+
+**Which template applies.**
+- **A session already exists:** Day renders from `Session.routineSnapshot`: the slots, order, required flags and **alternatives as they were when the workout started**. Edits to the routine afterwards don't change an in-progress or past session. Its exercises resolve even if they were later archived (L16).
+- **No session yet:** Day renders from the current routine.
+
+**Drafts across template changes.**
+- **The slot no longer exists** (no session yet): that slot's draft is dropped.
+- **The draft's exercise is no longer an alternative in the template being rendered:** that slot's draft is dropped and the slot falls back to preselection. The typed weight goes too, because a weight belongs to its exercise (§6).
+- **The routine is reassigned away from the date:** the draft stays dormant under its `date:routineId` key. It is reused if the routine returns to that date, and pruned at boot when its date is more than 14 days old. The 14 days is a proposed default.
+- **A partially completed session is reopened:** completed slots come from their entries (rule 1 above). Incomplete slots resume from their draft, which is pruned using the session's snapshot, not the current routine.
+
 ## 6. Weight carryover
 
 ```
-lastWeight(exerciseId) = weight of the most recent completed Entry for that exercise
-                         ordered by session.date, then completedAt; excluding deleted
+lastWeight(exerciseId) = numeric weight of the most recent completed, non-deleted Entry
+                         for that exercise that HAS a numeric weight,
+                         ordered by session.date, then completedAt, then entry.id
+                         (the same total order as lastExercise, §6.1)
 ```
+- **Deterministic:** ties on date and `completedAt` are broken by `entry.id`, so two devices compute the same answer.
+- **Excluded:** deleted, undone and superseded (corrected-away) entries, and drafts.
+- **Blank weights never erase:** an entry with no numeric weight (bodyweight, O11) counts as completed, but it's skipped here, so the previous numeric value stays the carryover.
+- **Per-set (O5):** an entry's carryover weight is its **last set in entered order that has a numeric weight**. If no set has one, the entry is skipped as above.
+- **Imported values:** see "Imported old values" below, and §9.2 for values logged during a rollback.
 
 - It's computed on read, not stored as a "last session" value. So **correcting** a past session updates carryover automatically when that session is the latest, and has no effect when it isn't. Backfilling an older date never overrides a newer value.
-- **Per-set entries:** carryover is decided by O5, which is open. The current recommendation is the last completed working set, never silently the heaviest. The day view shows the full previous line, for example "Last: 135 · 145 · 145".
+- **Per-set display:** the day view shows the full previous line, for example "Last: 135 · 145 · 145". Carryover uses the last working set (O5, above).
 - **Imported old values (R3, O9)** are **not** turned into sessions. They are kept as undated `ImportedWeight` fallback records:
-  - Carryover order: the latest dated `Entry` for the exercise → otherwise its `ImportedWeight` → otherwise blank.
+  - **Carryover order:**
+    1. The newest of: the latest dated `Entry` (by `completedAt`), and any `origin: 'rollback'` `ImportedWeight` (by `observedAt`, §9.2).
+    2. Otherwise, the migration `ImportedWeight` marked `selectedForCarryover`.
+    3. Otherwise, blank.
   - They never appear as a dated workout in History. Exercise detail lists them under "From the old app (undated)".
-  - When the same exercise has several imported values (Chest vs Chest/Tri, `weights` vs `lastsession`), every value is kept with its source key. Which one feeds carryover is decided in the migration preview (O9).
+  - When the same exercise has several imported values (Chest vs Chest/Tri, `weights` vs `lastsession`), every value is kept with its source key. The **owner picks** the one marked `selectedForCarryover` in the migration preview (O9). There is no automatic highest-weight rule.
 - A blank weight (bodyweight, O11) still counts as completed but never overwrites a numeric carryover.
 - **Switching alternatives (L31):** each alternative shows *its own* `lastWeight`. A draft weight typed for one alternative is never carried to another.
 
@@ -268,7 +360,7 @@ Row Level Security: `user_id = auth.uid()`. Clients write only through one Postg
 
 **When it runs:** app start, after each save (debounced about 2 s), on `visibilitychange→hidden`, and on `online`. There is no background sync (iOS doesn't support it).
 
-**Not synced:** `SessionDraft` stays on the device (O19, recommended). Movement memory and carryover need no sync of their own, because they're derived from synced entries.
+**Not synced:** `SessionDraft` stays on the device (O19, decided). Movement memory and carryover need no sync of their own, because they're derived from synced entries.
 
 **Recovery.** On a new phone or after a reinstall, sign in and do a full pull (`cursor = 0`). "Restore from cloud" uses the same path. **Download / Import backup** (JSON) always stays available and doesn't depend on any vendor.
 
@@ -294,7 +386,7 @@ Row Level Security: `user_id = auth.uid()`. Clients write only through one Postg
 3. **Transform** (a pure function, unit-tested against **synthetic, sanitized fixtures** per O16):
    - build the exercise library (merged by name plus the O8 alias list)
    - routines with slots (groups → slots, ungrouped exercises → their own slot, O4 required flags)
-   - cycle → sequence + `SeqState` (§4.6), and weeks → `DayRecord`s / `Override`s
+   - cycle → sequence + `SeqState` (§4.7), and weeks → `DayRecord`s / `Override`s
    - v1 weights and last-session values → `ImportedWeight` (R3)
    - form checks → `exercise.formCheckUrl`
 4. **Validate before committing:** count checks (routines, exercises per routine, every old weight value accounted for, every assigned date accounted for). Any mismatch aborts without writing and shows the report.
@@ -322,8 +414,11 @@ A rollback means redeploying the v1 build. The risk is workouts logged in v2 bet
 1. Nothing in v2 deletes or rewrites `liftbuddy-db`, and nothing in the rollback build deletes `liftbuddy-v2`. Both stores survive in both directions.
 2. **A rollback build is prepared and tested before cutover, not improvised.** It is "v1.6": the v1.5 code plus one boot step. If `liftbuddy-v2` exists, it reads (never writes) the latest weight per exercise from v2 entries and imported weights. It then writes them into v1's `weights` / `lastsession` keys for the matching `routineId:exerciseName`, so the old app shows current "last weights". A backup of the v1 keys is made first. It touches nothing else.
 3. Session history logged in v2 stays in `liftbuddy-v2`, invisible to v1 but intact. The v2 backup file also contains it.
-4. **Rolling forward again:** v2 boots and finds its data intact. It then runs a **delta import**: any v1 `weights` / `lastsession` values that changed after the cutover snapshot (compared against `liftbuddy-v2.backups`) are added as `ImportedWeight` records marked "logged during rollback". Nothing is overwritten.
-5. Phase 3 acceptance includes a rehearsal on a preview: cut over → log a workout → deploy v1.6 → confirm the weight shows → roll forward → confirm nothing is lost.
+4. **Rolling forward again:** v2 boots and finds its data intact. It then runs a **delta import**: any v1 `weights` / `lastsession` values that changed after the cutover snapshot (compared against `liftbuddy-v2.backups`) are added as `ImportedWeight` records with `origin: 'rollback'`. Nothing is overwritten.
+   - **They must count for carryover (GPT PR #3 review).** Under a "dated entry first" rule, a rollback weight would be hidden behind older v2 entries. So each rollback import carries `observedAt`, and carryover takes the newest of the latest dated entry and the rollback imports (§6).
+   - **`observedAt` source:** v1.6 appends `{key, value, at}` to a `liftbuddy:v16-weightlog` key on each weight save, and the delta import uses that `at`. If the log is missing, it uses the time of the roll-forward. That time is still later than every v2 entry, because v2 isn't in use during a rollback.
+   - The rehearsal (rule 5) asserts that a weight logged in v1.6 is the carryover after rolling forward.
+5. Phase 3 acceptance includes a rehearsal on a preview: cut over → log a workout → deploy v1.6 → confirm the weight shows → log a new weight in v1.6 → roll forward → confirm nothing is lost **and the v1.6 weight is the carryover**.
 
 ## 10. Service worker and updates
 
@@ -347,7 +442,7 @@ Bottom nav: **Week · Plan · Library · History**. The gear on the Week header 
 | **History** | Sessions by date (no charts). Tap to open and correct. Exercise detail lists that exercise's dated entries. |
 | **Settings** | Account and sync, backup/import, safe-mode tools, app version. |
 
-Styling: Week and Day follow the approved design guide (L35) and ship with the MVP (O20, recommended). The guide's hex values are starting tokens in one `tokens.css`; they are normalized for contrast when built. Plan, the routine editor and History need their own short design checkpoint before Phase 3 builds them (O21). Settings uses the same visual language.
+Styling: Week and Day follow the approved design guide (L35) and ship with the MVP (O20). The guide's hex values are starting tokens in one `tokens.css`; they are normalized for contrast when built. Plan, the routine editor and History need their own short design checkpoint before Phase 3 builds them (O21). Settings uses the same visual language.
 
 ## 12. Testing and release verification
 
@@ -380,14 +475,28 @@ The design guide's §7 requirements, mapped to where this architecture handles t
 | Stable routine slot identity for movement memory | `Slot.id` UUID kept across edits and migration (§3) | Designed |
 | Stable exercise identity for cross-routine weight memory, no false merges | `Exercise.id` (L14, L15), owner-reviewed merge list (O8) | Designed; O8 open |
 | Dated entries and session snapshots; past workouts survive routine changes | `Session.routineSnapshot`, `Entry.exerciseName`, frozen `DayRecord` (§3, §4.4, R4) | Designed |
-| Drafts separate from completed entries, resumed without inventing completions | `SessionDraft`, device-local (§3, §5, O19) | Designed; O19 open |
+| Drafts separate from completed entries, resumed without inventing completions | `SessionDraft`, device-local; atomic commit; template-change rules (§3, §5.1, O19) | Designed; O19 decided |
 | Movement recall from the last *completed* entry per slot; weight recall per exercise; deterministic order, deletions excluded, fallbacks | §6, §6.1 | Designed |
 | Undated migrated values aren't fabricated workouts | `ImportedWeight` (§6, R3, O9) | Designed; O9 open |
-| Status and visuals driven by persisted data and required flags; atomic related writes | Derived status (§5); entry + session in one transaction (§3) | Designed; O4 open |
+| Status and visuals driven by persisted data and required flags; atomic related writes | Derived status (§5); session + entry + draft in one transaction (§5.1) | Designed; O4 open |
+| No duplicate sessions or entries (rapid taps, reloads, navigation); completed slots show saved entries; resume the original workout after template changes | Deterministic IDs, per-slot pending lock, render rules, session snapshot with alternatives (§5.1) | Designed |
 | Visible save/sync errors; a check means a committed local write | §5, §8 rule 8, §7.1 sync status | Designed |
-| Corrections keep historical identity | Correct vs Add another (O18); re-derived carryover and memory (§6, §6.1) | O18 open; edit/reopen UI needs design |
+| Corrections keep historical identity | Correct vs Add another (O18, §5.1); re-derived carryover and memory (§6, §6.1) | O18 decided; edit/reopen UI needs design |
 | Bonus doesn't inflate progress; no duplicate session after auto-complete | §5 | Designed |
-| Sync, rollback and calendar semantics | R1, R2, R4, R7 unchanged; O1–O3, O10 still open | Unchanged by the design approval |
+| Sync, rollback and calendar semantics | R1, R2, R4 unchanged; L7 move/swap correction proposed (§4.6); rollback carryover corrected (§9.2, §6); O1–O3, O10 still open | §4.6 needs review before Phase 3 scheduling |
 | Preserve templates, slot groups, form-check links, existing data, routine editing | L12, L25, R6, §9 | Designed |
 | No real data or owner backups in the public repo | O16 | In force |
 
+
+## 15. GPT review of PR #3 (at `e35f81c`): documentation corrections
+
+| # | Finding | Resolution | Where |
+|---|---|---|---|
+| D1 | O9 still described imported weights as history entries, with a "higher weight" default, which contradicts R3 | Undated `ImportedWeight` with provenance; the owner picks the carryover value in the migration preview; no automatic highest | PRODUCT_DECISIONS O9, §3, §6 |
+| D2 | Draft durability undefined | Session + Entry + draft removal in one transaction; drafts across routine edits, removed alternatives and reopened partial sessions | §5.1 |
+| D3 | Session identity undefined | Deterministic `Session`/`Entry` IDs, a per-slot pending lock, render rules (completed = saved entries), and a snapshot with alternatives for resuming | §3, §5.1 |
+| D4 | Carryover tie-breaking, exclusions, blank weights | The same total order as movement memory; deleted, undone and superseded entries excluded; blank weights skipped; per-set = last numeric set (O5) | §6 |
+| D5 | Decision consistency (L27 vs O21; O19 is a Phase 2 concern; recommendations vs decisions) | L27 note rewritten; O19 placed in the Phase 2 schema; O5 and O18–O21 locked by the owner and moved out of the open table | PRODUCT_DECISIONS, ROADMAP Phase 2 |
+| G1 | Moves and swaps could shift unrelated workouts (L7) | `consumedAhead` occurrence model; only Push back shifts, deliberately. **Needs review before scheduling is built.** | §4.6 |
+| G2 | Rollback weights could be hidden by older dated entries | `origin: 'rollback'` + `observedAt`; carryover takes the newest; the rehearsal asserts it | §6, §9.2 |
+| G3 | Migration decisions still open | O4, O8 and O9 are an explicit Phase 2 authorization gate | ROADMAP Phase 2 |

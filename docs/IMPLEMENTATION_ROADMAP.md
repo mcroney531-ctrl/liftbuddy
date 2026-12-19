@@ -9,7 +9,7 @@ Every phase ships as a pull request with a Netlify deploy preview, gets independ
 2. **Phases 3A and 3B merge into one cutover milestone.** v2 can't replace v1 until it answers *both* "what today" and "what weight last time". Shipping scheduling without logging means running two apps side by side.
 3. **Cloud sync moves after cutover, not into Phase 2.** Sync depends on the record shapes, which the scheduling and logging work will still adjust. Phase 2 bakes in sync-ready fields (`id`, `updatedAt`, `deleted`), so sync is additive later. Until then, local durability fixes plus Download backup cover the risk.
 4. **Mobile layout is not deferred to the redesign.** The current UI doesn't fit a phone (D1). The new screens are built mobile-first in Phase 3, and Phase 6 only changes the skin.
-   - *2026-12-19:* After the Week/Day design checkpoint, the approved Week/Day interaction model **and** visual direction are Phase 3 requirements (L28–L35; O20 recommended). Phase 6 shrinks to polish for the remaining screens, plus brand assets.
+   - *2026-12-19:* After the Week/Day design checkpoint, the approved Week/Day interaction model **and** visual direction are Phase 3 requirements (L28–L35, O20). Phase 6 shrinks to polish for the remaining screens, plus brand assets.
 5. **Phase 3C (library and history management) comes after sync.** By then history is safe off-device before features that edit and archive it land.
 
 ## Phase overview
@@ -94,7 +94,14 @@ History of the phase:
 
 A minimal shell is enough: a debug screen listing the migrated data, so migration can be checked on the phone.
 
-**Dependencies.** Phase 1.5 shipped (backup format exists), plus answers to O4, O8 and O9. O16 is answered: synthetic fixtures in git, real data verified locally only.
+**Dependencies (Phase 2 planning gate).**
+- Phase 1.5 shipped: the backup format exists.
+- **Owner answers to the migration decisions O4, O8 and O9 before Phase 2 is authorized.** O9 is now framed as an owner choice in the migration preview, not an automatic rule.
+- O16 is answered: synthetic fixtures go in git; real data is verified locally only.
+- O19 is decided, so the schema includes the device-local `SessionDraft` store.
+- The deterministic `Session`/`Entry` IDs and the atomic commit (architecture §5.1) are part of the Phase 2 data model.
+
+**Parallel track:** the owner + GPT design checkpoint for Plan, the routine editor and History (O21) runs alongside Phase 2 and doesn't block it.
 
 **Acceptance.**
 - Synthetic fixtures (including malformed and edge-case values) migrate with every count check passing. The owner's real backup passes `scripts/verify-migration.js` locally.
@@ -125,7 +132,7 @@ A minimal shell is enough: a debug screen listing the migrated data, so migratio
     - resumable drafts, bonus slots after auto-complete, and a small Finish action;
     - optional per-set logging (O5, O12);
     - reopen and correct (O18).
-  - Styling ships with it (O20, recommended), from a single `tokens.css`.
+  - Styling ships with it (O20), from a single `tokens.css`.
 - Plan screen: sequence editor, sequence position, Skip / Push back a day, move/swap (O1–O3), day rollover (§4, R1, R4).
 - **Routine editor on the new model** (slots, alternatives, required flags, target sets×reps) and **form-check URL editing**. v1 has both, so cutover can't remove them (R6). Full library management stays in Phase 5.
 - **Rollback readiness (R7):** the v1.6 rollback build, the roll-forward delta import, and a rehearsal.
@@ -134,7 +141,11 @@ A minimal shell is enough: a debug screen listing the migrated data, so migratio
 
 Then the **cutover release**: v2 at `/`, migrating automatically on first launch, once the rollback rehearsal has passed.
 
-**Dependencies.** Phase 2, plus answers to O1, O2, O3, O5, O11, O12, O17, O18 and O20. O6 and O14 are decided. Plan, the routine editor and History also need a design checkpoint first (O21).
+**Dependencies.**
+- Phase 2.
+- Answers to O1, O2, O3, O11, O12 and O17. (O5, O6, O14, O18 and O20 are decided.)
+- The O21 design checkpoint for Plan, the routine editor and History, before those screens are built. It runs in parallel with Phase 2.
+- GPT review of the §4.6 move/swap correction before scheduling is built.
 
 **Acceptance.**
 - Opening the app shows today's planned workout within one tap.
@@ -146,7 +157,9 @@ Then the **cutover release**: v2 at `/`, migrating automatically on first launch
 - Moving one day changes no other day.
 - Push back a day only moves sequence days; pinned days stay put.
 - Every v1 editing capability exists in v2: routines, cycles→sequences, form checks (R6).
-- Rollback rehearsal: cut over → log → v1.6 shows the latest weight → roll forward → nothing lost (R7).
+- Rollback rehearsal: cut over → log → v1.6 shows the latest weight → log in v1.6 → roll forward → nothing lost, and the v1.6 weight is the carryover (R7, §9.2).
+- No duplicate sessions or entries from rapid taps, reloads or repeated navigation. Completed slots show their saved entries. An in-progress session survives routine edits using its snapshot (§5.1).
+- Every Move, Swap and Clear leaves all non-involved dates' projections unchanged (§4.6).
 - Editing a past session updates carryover correctly.
 - The design guide's acceptance scenarios **UX-01 to UX-15** pass, at 390 px and at 320–430 px for layout. They use synthetic fixtures with the same movement structure.
 - A failed local save never shows a check (UX-12). Bonus after auto-complete keeps required progress at 100% (UX-10).

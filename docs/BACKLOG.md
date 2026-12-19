@@ -25,7 +25,9 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 | Data model with stable UUIDs and `updatedAt`/`deleted` | §3 |
 | Stable `Slot.id` assigned at migration and kept through edits | §3, §14, O6 |
 | Device-local `SessionDraft` store (not synced) | §3, O19 |
-| Entry + Session written in one transaction; the UI reports completion only after commit | §3, §5, L33 |
+| Session + Entry + draft-slot removal in one transaction; the UI reports completion only after commit | §5.1, L33 |
+| Deterministic `Session`/`Entry` IDs; session snapshot includes each slot's alternatives | §3, §5.1 |
+| `ImportedWeight` with provenance, `origin`, `observedAt`, `selectedForCarryover`; owner picks in the preview | §3, §6, O9 |
 | Validators, quarantine and safe mode | §8 |
 | Migration v1→v2: snapshot, transform, count validation, single transaction, v1 left untouched | §9 |
 | Undated v1 weights → `ImportedWeight` fallback records (not sessions) | R3 |
@@ -60,12 +62,13 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 | UX-01–UX-15 acceptance suite (synthetic fixtures) | design guide §8 |
 | Optional per-set logging | L19, O5, O12 |
 | Auto-complete + small secondary Finish workout + reopen; no second session after auto-complete | L21, L22, L34, §5 |
-| Progression (pointer) + projection + day rollover with frozen DayRecords | §4, R1, R4 |
+| Progression (pointer + `consumedAhead`) + projection + day rollover with frozen DayRecords | §4, §4.6, R1, R4 |
+| Schedule tests: Move/Swap/Clear never change other dates' projections (28-day window) | §4.6, L7 |
 | Plan screen: sequence editor, move/swap, Shift plan from here | L6–L9, O1–O3 |
 | Missed-day actions (Do today / Shift / Skip) | O2 |
 | History list (read and reopen) | L23 |
 | Routine editor on the new model (slots, alternatives, required) + form-check URL editing: v1 parity before cutover | R6 |
-| v1.6 rollback build (reads v2 latest weights into v1 keys) + roll-forward delta import | R7, §9.2 |
+| v1.6 rollback build (reads v2 latest weights into v1 keys; logs `liftbuddy:v16-weightlog`) + roll-forward delta import with `observedAt` | R7, §9.2 |
 | Cutover release and rollback rehearsal | §9.2 |
 
 ## Phase 4: Cloud sync
