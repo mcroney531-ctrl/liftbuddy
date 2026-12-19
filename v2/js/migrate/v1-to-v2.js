@@ -10,6 +10,7 @@
 import { NS, uuidv5 } from '../model/ids.js';
 import { addDays, isDateKey, weekdayIndex } from '../model/dates.js';
 import { project } from '../model/schedule.js';
+import { validateDataset, validateMeta, expectedCounts } from '../model/dataset.js';
 
 const K = {
   routines: 'liftbuddy:routines', cycles: 'liftbuddy:cycles', settings: 'liftbuddy:settings',
@@ -58,9 +59,17 @@ function parseKv(kv, blockers, notes) {
     if (isWeek) weeks.push([key, v]); else parsed[key] = v;
   }
   const shape = (key, ok, what) => { if (key in parsed && !ok(parsed[key])) { blockers.push(`${key} has an unexpected format (${what}).`); delete parsed[key]; } };
-  shape(K.routines, v => Array.isArray(v) && v.every(r => obj(r) && typeof r.id === 'string' && typeof r.name === 'string'
+  shape(K.routines, v => Array.isArray(v) && v.every(r => obj(r) && typeof r.id === 'string' && r.id !== '' && typeof r.name === 'string'
     && (r.exercises === undefined || (Array.isArray(r.exercises) && r.exercises.every(e => obj(e) && typeof e.name === 'string' && (e.group == null || obj(e.group)))))), 'expected a list of routines');
-  shape(K.cycles, v => Array.isArray(v) && v.every(c => obj(c) && typeof c.id === 'string' && obj(c.days)), 'expected a list of cycles');
+  shape(K.cycles, v => Array.isArray(v) && v.every(c => obj(c) && typeof c.id === 'string' && c.id !== '' && obj(c.days)), 'expected a list of cycles');
+  // Identity: two source records with one id would become one v2 record, and one would be lost.
+  const dupes = (list, what) => {
+    const seen = new Set();
+    for (const x of list || []) { if (seen.has(x.id)) blockers.push(`Two ${what} share the id "${x.id}", so one would overwrite the other. Fix the v1 data before migrating.`); seen.add(x.id); }
+  };
+  dupes(parsed[K.routines], 'routines'); dupes(parsed[K.cycles], 'cycles');
+  for (const r of parsed[K.routines] || []) for (const e of r.exercises || [])
+    if (e.name.trim() === '') blockers.push(`Routine "${r.name}" has an exercise with no name. Name or remove it in v1 before migrating.`);
   for (const k of [K.settings, K.weights, K.lastsession, K.formchecks]) shape(k, obj, 'expected an object');
   for (const [key, v] of weeks) {
     if (!obj(v) || !Object.entries(v).every(([d, a]) => isDateKey(d) && typeof a === 'string'))
@@ -116,6 +125,15 @@ export async function migrateV1(kv, { today, now, decisions = {} }) {
   }
   const groups = new Map(); // root -> [nodeKey]
   for (const k of occ.keys()) { const r = find(k); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(k); }
+  // A merge the owner left unticked must not happen anyway through other ticked merges (A⇄C, C⇄B ⇒ A⇄B).
+  const contradictions = [];
+  for (const p of proposals) if (!p.accepted) {
+    const keys = p.names.flatMap(n => byName.get(n) || []);
+    const joined = p.kind === 'same-name'
+      ? new Set(keys.map(find)).size < keys.length
+      : (byName.get(p.names[0]) || []).some(a => (byName.get(p.names[1]) || []).some(b => find(a) === find(b)));
+    if (joined) { p.contradicted = true; contradictions.push({ proposalId: p.id, names: p.names }); }
+  }
 
   const exercises = [], exByNode = new Map();
   for (const [root, keys] of groups) {
@@ -151,7 +169,11 @@ export async function migrateV1(kv, { today, now, decisions = {} }) {
         notes.push(`${r.name} › ${s.label}: alternatives have different sets×reps; the slot keeps ${s.targetSets ?? '–'}×${s.targetReps ?? '–'} from its first exercise.`);
       }
       const ex = exByNode.get(nodeKey(r.id, name));
-      if (ex) { mappedEntries++; if (!s.exerciseIds.includes(ex.id)) s.exerciseIds.push(ex.id); }
+      if (ex) {
+        mappedEntries++; if (!s.exerciseIds.includes(ex.id)) s.exerciseIds.push(ex.id);
+        // keep each alternative's own v1 sets×reps (not shown in v2 UI; preserved for the design checkpoint)
+        if (Number.isFinite(e.sets) || Number.isFinite(e.reps)) (s.legacyTargets ||= {})[ex.id] = { sets: Number.isFinite(e.sets) ? e.sets : null, reps: Number.isFinite(e.reps) ? e.reps : null };
+      }
     }
     routines.push({ id: rid, v1Id: r.id, name: r.name, colorId: r.colorId ?? null, order: routines.length, slots, archived: false, ...base });
   }
@@ -259,13 +281,14 @@ export async function migrateV1(kv, { today, now, decisions = {} }) {
   // ---------- validation report (§9 step 4): any mismatch blocks the commit ----------
   const checks = [];
   const chk = (name, expected, actual) => checks.push({ name, expected, actual, ok: expected === actual });
-  chk('Routines', v1Routines.length, routines.length);
+  const distinct = (list, f = x => x.id) => new Set(list.map(f)).size;
+  chk('Routines', v1Routines.length, distinct(routines));
   chk('Exercise entries placed in a slot', v1ExerciseEntries, mappedEntries);
-  chk('Saved weights kept', Object.keys(parsed[K.weights] || {}).length, importedWeights.filter(w => w.sourceKind === 'weights').length);
-  chk('Last-session values kept', Object.keys(parsed[K.lastsession] || {}).length, importedWeights.filter(w => w.sourceKind === 'lastsession').length);
+  chk('Saved weights kept', Object.keys(parsed[K.weights] || {}).length, distinct(importedWeights.filter(w => w.sourceKind === 'weights')));
+  chk('Last-session values kept', Object.keys(parsed[K.lastsession] || {}).length, distinct(importedWeights.filter(w => w.sourceKind === 'lastsession')));
   chk('Form-check links kept (matched + unmatched)', Object.keys(fc).length, fcMatched + Object.keys(unmatchedFormChecks).length);
-  chk('Cycles', (parsed[K.cycles] || []).length, sequences.length);
-  chk('Assigned dates kept', assignmentEntries - duplicateDates, dayrecords.length + overrides.length);
+  chk('Cycles', (parsed[K.cycles] || []).length, distinct(sequences));
+  chk('Assigned dates kept', assignmentEntries - duplicateDates, distinct([...dayrecords, ...overrides], r => r.date));
 
   // The next 28 days must look exactly as v1 shows them.
   const cycleV1 = settings.cycleMode ? (parsed[K.cycles] || []).find(c => c.id === settings.defaultCycleId) : null;
@@ -280,12 +303,22 @@ export async function migrateV1(kv, { today, now, decisions = {} }) {
 
   const meta = { schemaVersion: 2, migratedFrom: { database: 'liftbuddy-db', at: now, sourceRecords: Object.keys(kv).length }, unmatchedFormChecks, v1Settings: settings };
   const records = { exercises, routines, sequences, seqstate, overrides, dayrecords, importedWeights };
+  // The final dataset must be valid as a whole: every record, unique ids, every reference resolves.
+  const invalid = [...validateDataset(records), ...validateMeta(meta)];
+  chk('Every record valid, unique, and linked', 0, invalid.length);
+  if (invalid.length) blockers.push(...invalid.slice(0, 20).map(x => `Would create an invalid record: ${x}`));
   const unresolved = conflicts.filter(c => !c.chosen).length;
   const ok = blockers.length === 0 && checks.every(c => c.ok);
+  // What the owner is agreeing to: resulting exercise groups (merges) by v1 routine.
+  const routineName = new Map(v1Routines.map(r => [r.id, r.name]));
+  const exerciseGroups = [...groups.values()].filter(keys => keys.length > 1).map(keys => {
+    const e = exByNode.get(keys[0]);
+    return { exerciseId: e.id, name: e.name, aliases: e.aliases, members: keys.map(k => ({ name: occ.get(k).name, routine: routineName.get(occ.get(k).routineV1Id) })) };
+  });
   return {
-    ok, ready: ok && unresolved === 0, blockers, notes,
-    proposals: { merges: proposals, conflicts },
+    ok, ready: ok && unresolved === 0 && contradictions.length === 0, blockers, notes,
+    proposals: { merges: proposals, conflicts, contradictions },
     records, meta,
-    report: { checks, unresolvedConflicts: unresolved, counts: Object.fromEntries(Object.entries(records).map(([k, v]) => [k, v.length])) },
+    report: { checks, unresolvedConflicts: unresolved, contradictions: contradictions.length, exerciseGroups, counts: expectedCounts(records) },
   };
 }

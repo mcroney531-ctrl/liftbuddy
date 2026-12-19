@@ -1,7 +1,7 @@
 // LiftBuddy v2 — Phase 2 foundation shell.
 // Not the v2 app yet: a debug/migration screen that proves the data layer on the
 // phone (IMPLEMENTATION_ROADMAP Phase 2). Week/Day are built in Phase 3.
-import { openV2, getMeta, loadAll, readV1, parseV1Backup, writeScratch, readScratch, commitMigration, exportV2, clearV2, parseV2Backup, importV2, DbError } from './db.js';
+import { openV2, inspectV2, loadAll, readV1, parseV1Backup, writeScratch, readScratch, commitMigration, exportV2, clearV2, parseV2Backup, importV2, DbError } from './db.js';
 import { migrateV1 } from './migrate/v1-to-v2.js';
 import { toKey } from './model/dates.js';
 import { html, raw } from './ui/html.js';
@@ -10,11 +10,11 @@ const app = document.getElementById('app');
 const BUILD = document.querySelector('meta[name="lb-build"]')?.content || 'dev';
 const show = h => { app.innerHTML = String(h); };
 const fmtW = w => (w === null || w === undefined ? '—' : `${w} lb`);
+const $ = id => document.getElementById(id);
 
 /* ---------- durability: visible errors, never a blank page (§8 rules 7, 8) ---------- */
 function errorCard(title, detail) {
-  const el = document.getElementById('errors');
-  el.insertAdjacentHTML('beforeend', String(html`<div class="card error" role="alert"><b>${title}</b><div class="sub">${detail}</div></div>`));
+  $('errors').insertAdjacentHTML('beforeend', String(html`<div class="card error" role="alert"><b>${title}</b><div class="sub pre">${detail}</div></div>`));
 }
 window.addEventListener('error', e => errorCard('Something went wrong', e.message || String(e.error)));
 window.addEventListener('unhandledrejection', e => errorCard('Something went wrong', e.reason && e.reason.message || String(e.reason)));
@@ -27,45 +27,69 @@ function download(name, obj) {
 }
 const stamp = () => new Date().toISOString().replace(/[:.]/g, '-');
 
-/* ---------- boot ---------- */
+// Recovery exports are raw copies for rescue, named so they're never mistaken for a normal backup.
+async function recoveryV1() {
+  const v1 = await readV1();
+  if (!v1) throw new Error('No v1 data on this device.');
+  download(`liftbuddy-RECOVERY-v1-raw-${stamp()}.json`, { format: 'liftbuddy-backup', formatVersion: 1, recovery: true,
+    records: Object.entries(v1.kv).map(([key, value]) => ({ key, value })) });
+}
+async function recoveryV2() {
+  download(`liftbuddy-RECOVERY-v2-raw-${stamp()}.json`, { ...(await exportV2()), recovery: true });
+}
+
+/* ---------- boot: route on what storage actually holds ---------- */
 async function boot() {
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  let meta;
-  try { await openV2(); meta = await getMeta(); }
-  catch (e) { return safeMode(e); }
-  if (meta) return renderData();
-  const scratch = await readScratch();
-  if (scratch) return renderPreview(scratch.kv, { kind: 'imported backup', exportedAt: scratch.info && scratch.info.exportedAt });
-  let v1 = null;
-  try { v1 = await readV1(); } catch (e) { errorCard('Could not read this device\'s v1 data', e.message); }
-  if (v1 && Object.keys(v1.kv).length) return renderPreview(v1.kv, { kind: 'this device' });
+  let st;
+  try { await openV2(); st = await inspectV2(); }
+  catch (e) { return safeMode('v2 storage couldn\'t be opened', e); }
+  if (st.state === 'migrated') return renderData();
+  if (st.state === 'inconsistent') return safeMode('v2 storage holds records but no migration record',
+    new Error(`Found ${Object.entries(st.counts).filter(([n, c]) => c && n !== 'import_v1').map(([n, c]) => `${c} ${n}`).join(', ')}. The app won't migrate or restore over them`));
+  if (st.scratch) { // an import that was started but not committed
+    const scratch = await readScratch();
+    return startPreview(scratch.kv, { kind: 'imported backup', exportedAt: scratch.info && scratch.info.exportedAt });
+  }
+  let v1;
+  try { v1 = await readV1(); }
+  catch (e) { return v1ReadFailed(e); }
+  if (v1 && Object.keys(v1.kv).length) return startPreview(v1.kv, { kind: 'this device' });
   renderEmpty();
 }
 
-function safeMode(e) {
-  show(html`<div class="card error" role="alert"><b>Safe mode: v2 storage couldn't be opened</b>
-    <div class="sub">${e instanceof DbError ? e.message : String(e)}. Nothing will be written. Your v1 data is untouched.</div>
-    <button class="btn" id="rawV1">⬇ Download v1 data from this device</button></div>`);
-  document.getElementById('rawV1').onclick = async () => {
-    try { const v1 = await readV1(); if (!v1) return alert('No v1 data on this device.'); download(`liftbuddy-v1-raw-${stamp()}.json`, { format: 'liftbuddy-backup', formatVersion: 1, records: Object.entries(v1.kv).map(([key, value]) => ({ key, value })) }); }
-    catch (err) { alert('Could not read v1 data: ' + err.message); }
-  };
+function safeMode(title, e) {
+  show(html`<div class="card error" role="alert" id="safeMode"><b>Safe mode: ${title}</b>
+    <div class="sub">${e instanceof DbError ? e.message : String(e && e.message || e)}. Nothing will be written. Your v1 data is untouched.</div>
+    <div class="sub">Recovery copies are raw rescue files, not normal backups.</div>
+    <button class="btn" id="rawV2">⬇ Recovery copy of v2 data (raw)</button>
+    <button class="btn" id="rawV1">⬇ Recovery copy of v1 data (raw)</button></div>`);
+  $('rawV2').onclick = () => recoveryV2().catch(err => errorCard('Could not read v2 data', err.message));
+  $('rawV1').onclick = () => recoveryV1().catch(err => errorCard('Could not read v1 data', err.message));
 }
 
-/* ---------- empty origin: import a v1 backup (R5) ---------- */
+function v1ReadFailed(e) {
+  show(html`<div class="card error" role="alert" id="v1ReadFailed"><b>Couldn't read this device's v1 data</b>
+    <div class="sub">${e.message}</div>
+    <div class="sub">This isn't the same as having no data, so nothing is offered to migrate or restore. Nothing was written. Close other LiftBuddy tabs and try again.</div>
+    <button class="btn primary" id="retryV1">Try again</button></div>`);
+  $('retryV1').onclick = () => boot().catch(err => errorCard('Startup failed', err.message));
+}
+
+/* ---------- empty origin: import a v1 backup (R5) or restore a v2 backup ---------- */
 function importControl(label = 'Import v1 backup file') {
   return html`<label class="btn file">${label}<input type="file" id="importFile" accept="application/json,.json" hidden></label>`;
 }
 function wireImport() {
-  const input = document.getElementById('importFile');
+  const input = $('importFile');
   if (!input) return;
   input.onchange = async () => {
     const f = input.files[0]; if (!f) return;
     try {
       const { kv, exportedAt, appVersion } = parseV1Backup(await f.text());
       await writeScratch(kv, { exportedAt, appVersion, fileName: f.name });
-      renderPreview(kv, { kind: 'imported backup', exportedAt });
-    } catch (e) { alert(e.message); }
+      startPreview(kv, { kind: 'imported backup', exportedAt });
+    } catch (e) { errorCard('Nothing was imported', e.message); }
   };
 }
 function renderEmpty() {
@@ -76,17 +100,43 @@ function renderEmpty() {
     <div class="card"><b>Restore a v2 backup</b><div class="sub">A file from "Download v2 backup".</div>
     <label class="btn file">Restore v2 backup<input type="file" id="restoreFile" accept="application/json,.json" hidden></label></div>`);
   wireImport();
-  const r = document.getElementById('restoreFile');
+  const r = $('restoreFile');
   r.onchange = async () => {
     const f = r.files[0]; if (!f) return;
-    try { await importV2(parseV2Backup(await f.text())); await renderData(); }
-    catch (e) { errorCard('Nothing was restored', e.message); }
+    try { await importV2(parseV2Backup(await f.text())); }
+    catch (e) { return errorCard('Nothing was restored', e.message); }
+    try { await renderData(); }
+    catch (e) { errorCard('The backup was restored, but this screen failed to draw', e.message + '. Reload to see your data.'); }
   };
 }
 
-/* ---------- migration preview + owner decisions (O4, O8, O9) ---------- */
-async function renderPreview(kv, source, decisions = { merges: {}, carryover: {} }) {
-  const m = await migrateV1(kv, { today: toKey(new Date()), now: Date.now(), decisions });
+/* ---------- migration preview + owner decisions (O4, O8, O9) ----------
+   One authoritative state per preview. Every change bumps `gen`; a computation only
+   renders if it is still the latest, Commit is disabled while one is pending, and
+   Commit recomputes from the authoritative state instead of trusting what's on screen. */
+let preview = null;
+function startPreview(kv, source) {
+  preview = { kv, source, today: toKey(new Date()), now: Date.now(), decisions: { merges: {}, carryover: {} }, gen: 0, result: null, pending: false, committing: false };
+  return recompute();
+}
+const compute = p => migrateV1(p.kv, { today: p.today, now: p.now, decisions: structuredClone(p.decisions) });
+async function recompute() {
+  const p = preview, gen = ++p.gen;
+  p.pending = true; p.result = null;
+  const btn = $('commit'); if (btn) { btn.disabled = true; btn.textContent = 'Updating…'; }
+  const m = await compute(p);
+  if (p !== preview || gen !== p.gen) return; // superseded by a newer change
+  p.pending = false; p.result = m;
+  renderPreview(m);
+}
+function decide(kind, key, value) {
+  if (!preview || preview.committing) return;
+  preview.decisions[kind][key] = value;
+  recompute();
+}
+
+function renderPreview(m) {
+  const { source } = preview;
   const merges = m.proposals.merges, conflicts = m.proposals.conflicts;
   show(html`
     <div class="card"><b>Migration preview</b>
@@ -95,32 +145,59 @@ async function renderPreview(kv, source, decisions = { merges: {}, carryover: {}
     <div class="card"><b>Checks</b><table class="checks">${m.report.checks.map(c => html`<tr class="${c.ok ? 'ok' : 'bad'}"><td>${c.ok ? '✓' : '✗'}</td><td>${c.name}</td><td>${c.actual}/${c.expected}</td></tr>`)}</table></div>
     ${merges.length ? html`<div class="card"><b>Exercise merges (O8)</b>
       <div class="sub">Merged exercises share one history. Same-name lifts are ticked by default; look-alikes never are.</div>
-      ${merges.map(p => html`<label class="row"><input type="checkbox" data-merge="${p.id}" ${p.accepted ? raw('checked') : ''}>
-        <span>${p.names.join(' ⇄ ')}<span class="sub"> · ${p.reason}${p.routines ? ` (${p.routines.join(', ')})` : ''}</span></span></label>`)}</div>` : ''}
+      ${merges.map(p => html`<label class="row ${p.contradicted ? 'bad' : ''}"><input type="checkbox" data-merge="${p.id}" ${p.accepted ? raw('checked') : ''}>
+        <span>${p.names.join(' ⇄ ')}<span class="sub"> · ${p.reason}${p.routines ? ` (${p.routines.join(', ')})` : ''}</span>
+        ${p.contradicted ? html`<span class="sub warn"> · Unticked, but other ticked merges join these anyway. Tick this, or untick a merge that links them.</span>` : ''}</span></label>`)}</div>` : ''}
+    ${m.report.exerciseGroups.length ? html`<div class="card" id="mergeResult"><b>Resulting merged exercises</b>
+      ${m.report.exerciseGroups.map(g => html`<div class="slot"><div class="slot-label">${g.name}</div>
+        <div class="sub">${g.members.map(x => `${x.name} (${x.routine})`).join(' · ')}</div></div>`)}</div>` : ''}
     ${conflicts.length ? html`<div class="card"><b>Starting weights to choose (O9)</b>
-      <div class="sub">These exercises have different saved values. Pick the one to start from; all values are kept as undated history.</div>
+      <div class="sub">These exercises have different saved values. Pick the one to start from; every value is kept as an undated imported weight.</div>
       ${conflicts.map(c => html`<fieldset><legend>${c.exerciseName}</legend>${c.options.map(o => html`<label class="row">
         <input type="radio" name="c-${c.exerciseId}" data-ex="${c.exerciseId}" value="${o.id}" ${c.chosen === o.id ? raw('checked') : ''}>
         <span>${fmtW(o.weight)}<span class="sub"> · ${o.sourceKind === 'weights' ? 'saved weight' : 'last session'} · ${o.sourceKey}</span></span></label>`)}</fieldset>`)}</div>` : ''}
-    <div class="card"><b>Will create</b><div class="sub">${Object.entries(m.report.counts).map(([k, v]) => `${v} ${k}`).join(' · ')}</div>
+    <details class="card" id="routinePreview"><summary><b>Routines as they'll be created</b></summary>
+      ${routinesView(m.records.routines, new Map(m.records.exercises.map(e => [e.id, e])), new Map())}</details>
+    <div class="card"><b>Will create</b><div class="sub">${Object.entries(m.report.counts).filter(([, v]) => v).map(([k, v]) => `${v} ${k}`).join(' · ')}</div>
       ${m.notes.length ? html`<details><summary>${m.notes.length} notes</summary><ul>${m.notes.map(n => html`<li>${n}</li>`)}</ul></details>` : ''}</div>
     <div class="card actions">
       <button class="btn primary" id="commit" ${m.ready ? '' : raw('disabled')}>Commit migration</button>
-      ${!m.ready && m.ok ? html`<div class="sub">Choose a starting weight for ${m.report.unresolvedConflicts} exercise(s) first.</div>` : ''}
+      ${!m.ready && m.ok && m.report.unresolvedConflicts ? html`<div class="sub">Choose a starting weight for ${m.report.unresolvedConflicts} exercise(s) first.</div>` : ''}
+      ${!m.ready && m.ok && m.report.contradictions ? html`<div class="sub">Resolve the highlighted merge first.</div>` : ''}
       ${source.kind === 'imported backup' ? importControl('Use a different backup file') : ''}
     </div>`);
-  app.querySelectorAll('[data-merge]').forEach(cb => cb.onchange = () => renderPreview(kv, source, { ...decisions, merges: { ...decisions.merges, [cb.dataset.merge]: cb.checked } }));
-  app.querySelectorAll('[data-ex]').forEach(rb => rb.onchange = () => renderPreview(kv, source, { ...decisions, carryover: { ...decisions.carryover, [rb.dataset.ex]: rb.value } }));
+  app.querySelectorAll('[data-merge]').forEach(cb => cb.onchange = () => decide('merges', cb.dataset.merge, cb.checked));
+  app.querySelectorAll('[data-ex]').forEach(rb => rb.onchange = () => decide('carryover', rb.dataset.ex, rb.value));
   wireImport();
-  const btn = document.getElementById('commit');
-  btn.onclick = async () => {
-    btn.disabled = true; btn.textContent = 'Saving…';
-    try { await commitMigration(m, { sourceKv: kv, source: source.kind }); await renderData(); }
-    catch (e) { errorCard('Migration was not saved', e.message); btn.disabled = false; btn.textContent = 'Commit migration'; }
-  };
+  $('commit').onclick = commitClicked;
+}
+
+async function commitClicked() {
+  const p = preview, btn = $('commit');
+  if (!p || p.pending || p.committing || !p.result || !p.result.ready) return;
+  p.committing = true; btn.disabled = true; btn.textContent = 'Saving…';
+  app.querySelectorAll('input').forEach(i => { i.disabled = true; });
+  try {
+    // Commit exactly what the latest decisions produce (deterministic: same kv, today, now).
+    const m = await compute(p);
+    if (!m.ready) throw new Error('The migration is no longer ready; nothing was written.');
+    await commitMigration(m, { sourceKv: p.kv, source: p.source.kind });
+  } catch (e) {
+    errorCard('Migration was not saved', e.message);
+    p.committing = false; renderPreview(p.result);
+    return;
+  }
+  preview = null;
+  try { await renderData(); }
+  catch (e) { errorCard('The migration was saved, but this screen failed to draw', e.message + '. Reload to see your data.'); }
 }
 
 /* ---------- migrated data view ---------- */
+function routinesView(routines, ex, carry) {
+  return routines.map(r => html`<div class="card"><b>${r.name}</b>${r.slots.map(s => html`<div class="slot ${s.required ? '' : 'opt'}">
+    <div class="slot-label">${s.num ? `${s.num} · ` : ''}${s.label}${s.required ? '' : ' (optional)'}</div>
+    ${s.exerciseIds.map(id => { const e = ex.get(id); const w = carry.get(id); return html`<div class="ex"><span>${e ? e.name : 'Missing exercise'}</span><span class="w">${w ? fmtW(w.weight) : '—'}</span></div>`; })}</div>`)}</div>`);
+}
 async function renderData() {
   const { meta, data, invalid } = await loadAll();
   data.routines.sort((a, b) => a.order - b.order); data.sequences.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
@@ -128,48 +205,72 @@ async function renderData() {
   const carry = new Map(data.importedWeights.filter(w => w.selectedForCarryover).map(w => [w.exerciseId, w]));
   const routineName = new Map(data.routines.map(r => [r.id, r.name]));
   const stepName = s => s === 'rest' ? 'Rest' : s === 'none' ? 'Open' : routineName.get(s) || 'Deleted';
+  const at = meta && meta.migratedFrom && Number.isFinite(meta.migratedFrom.at) ? new Date(meta.migratedFrom.at).toLocaleString() : 'unknown date';
   show(html`
     <div class="card"><b>v2 data on this device</b>
-      <div class="sub">Migrated from ${meta.source || 'v1'} on ${new Date(meta.migratedFrom.at).toLocaleString()} · schema v${meta.schemaVersion}</div>
+      <div class="sub">Migrated from ${(meta && meta.source) || 'v1'} on ${at} · schema v${meta ? meta.schemaVersion : '?'}</div>
       <div class="sub">${Object.entries(data).map(([k, v]) => `${v.length} ${k}`).join(' · ')}</div></div>
     ${invalid.length ? html`<div class="card error"><b>${invalid.length} invalid record(s) set aside</b><ul>${invalid.map(q => html`<li>${q.store}: ${q.why}</li>`)}</ul></div>` : ''}
-    ${data.routines.map(r => html`<div class="card"><b>${r.name}</b>${r.slots.map(s => html`<div class="slot ${s.required ? '' : 'opt'}">
-      <div class="slot-label">${s.num ? `${s.num} · ` : ''}${s.label}${s.required ? '' : ' (optional)'}</div>
-      ${s.exerciseIds.map(id => { const e = ex.get(id); const w = carry.get(id); return html`<div class="ex"><span>${e ? e.name : 'Missing exercise'}</span><span class="w">${w ? fmtW(w.weight) : '—'}</span></div>`; })}</div>`)}</div>`)}
+    ${routinesView(data.routines, ex, carry)}
     ${data.sequences.map(s => html`<div class="card"><b>Sequence: ${s.name}</b><div class="sub">${s.steps.map(stepName).join(' → ')}</div></div>`)}
     <div class="card actions"><button class="btn" id="dlV2">⬇ Download v2 backup</button>
-      <button class="btn danger" id="reset">Replace with another v1 backup…</button></div>`);
-  document.getElementById('dlV2').onclick = async () => {
+      <button class="btn danger" id="reset">Replace with another v1 backup…</button></div>
+    <div id="replaceStep"></div>`);
+  $('dlV2').onclick = async () => {
     try { download(`liftbuddy-v2-backup-${stamp()}.json`, await exportV2()); } catch (e) { errorCard('Backup failed, nothing was downloaded', e.message); }
   };
-  document.getElementById('reset').onclick = async () => {
-    const typed = prompt('This deletes the v2 data on this device (v1 is never touched). A v2 backup downloads first. Type REPLACE to continue.');
-    if (typed !== 'REPLACE') return;
-    try { download(`liftbuddy-v2-backup-${stamp()}.json`, await exportV2()); await clearV2(); renderEmpty(); }
-    catch (e) { errorCard('Nothing was deleted', e.message); }
+  $('reset').onclick = startReplace;
+}
+
+// Replacing deletes v2 data, so a started download isn't enough: the owner picks the backup file
+// they just saved, and it must parse and match this device's data exactly before anything is deleted.
+async function startReplace() {
+  if (prompt('This deletes the v2 data on this device (v1 is never touched). Type REPLACE to continue.') !== 'REPLACE') return;
+  let current;
+  try { current = await exportV2(); download(`liftbuddy-v2-backup-${stamp()}.json`, current); }
+  catch (e) { return errorCard('Nothing was deleted', 'The backup could not be made: ' + e.message); }
+  $('replaceStep').innerHTML = String(html`<div class="card" id="confirmReplace"><b>Confirm your backup first</b>
+    <div class="sub">A v2 backup was downloaded. Choose that file here. It's checked against this device's data, and only if it matches is the data deleted.</div>
+    <label class="btn danger file">Choose the backup file<input type="file" id="confirmFile" accept="application/json,.json" hidden></label>
+    <button class="btn" id="cancelReplace">Cancel</button></div>`);
+  $('cancelReplace').onclick = () => { $('replaceStep').innerHTML = ''; };
+  $('confirmFile').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const b = parseV2Backup(await f.text());
+      const now = await exportV2();
+      if (JSON.stringify(b.stores) !== JSON.stringify(now.stores)) throw new Error('That file doesn\'t match the data on this device (it may be an older backup).');
+      await clearV2();
+    } catch (err) { return errorCard('Nothing was deleted', err.message); }
+    renderEmpty();
   };
 }
 
 /* ---------- service worker: offline shell + explicit update (§10) ---------- */
 async function registerSW() {
   if (!('serviceWorker' in navigator)) return;
-  let reloading = false;
+  let updateRequested = false, reloading = false;
   const reg = await navigator.serviceWorker.register('sw.js', { scope: './' }); // scope stays /v2/
   const offer = w => {
-    const box = document.getElementById('update');
-    box.hidden = false;
-    document.getElementById('updateBtn').onclick = () => w.postMessage({ type: 'SKIP_WAITING' });
+    $('update').hidden = false;
+    $('updateBtn').onclick = () => { updateRequested = true; w.postMessage({ type: 'SKIP_WAITING' }); };
   };
   if (reg.waiting && navigator.serviceWorker.controller) offer(reg.waiting);
   reg.addEventListener('updatefound', () => {
     const w = reg.installing;
     w && w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w); });
   });
-  // Reload only after the user chose to update (the new worker took control because of SKIP_WAITING).
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading && !document.getElementById('update').hidden) { reloading = true; location.reload(); } });
+  // Reload only in the tab that asked for the update. Another tab that sees the new worker take over
+  // keeps running and is told to reload when ready (draft-safe updates are a Phase 3 gate).
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (updateRequested) { if (!reloading) { reloading = true; location.reload(); } return; }
+    $('update').hidden = false;
+    $('update').querySelector('.sub').textContent = 'A new version was activated in another tab. Reload when you\'re ready.';
+    $('updateBtn').onclick = () => location.reload();
+  });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
 }
 
-document.getElementById('build').textContent = BUILD;
+$('build').textContent = BUILD;
 registerSW().catch(e => errorCard('Offline support could not start', e.message));
 boot().catch(e => errorCard('Startup failed', e.message));

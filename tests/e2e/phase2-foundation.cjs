@@ -191,9 +191,18 @@ async function chooseAllConflicts(page) {
     await page.goto(V2); await settle(page); await chooseAllConflicts(page); await page.click('#commit'); await settle(page);
     const grab = async () => { const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#dlV2')]); const p = path.join(OUT, `rt-${Date.now()}.json`); await dl.saveAs(p); return p; };
     const fileA = await grab();
+    // Replace: the download alone deletes nothing; the owner must pick the saved file and it must match.
     page.once('dialog', d => d.accept('REPLACE'));
-    await Promise.all([page.waitForEvent('download'), page.click('#reset')]); await settle(page);
-    const emptied = await page.locator('text=No LiftBuddy data on this device').isVisible();
+    const [rdl] = await Promise.all([page.waitForEvent('download'), page.click('#reset')]); await settle(page);
+    const fileR = path.join(OUT, `replace-${Date.now()}.json`); await rdl.saveAs(fileR);
+    const keptAfterDownload = (await v2Meta(page)) !== null && await page.locator('#confirmReplace').isVisible();
+    const stale = JSON.parse(fs.readFileSync(fileR, 'utf8')); stale.stores.routines[0].name = 'Older name';
+    const staleFile = path.join(OUT, 'stale-v2-backup.json'); fs.writeFileSync(staleFile, JSON.stringify(stale));
+    await page.setInputFiles('#confirmFile', staleFile); await settle(page);
+    const staleRefused = (await v2Meta(page)) !== null && await page.locator("#errors >> text=doesn't match").first().isVisible();
+    await page.setInputFiles('#confirmFile', fileR); await settle(page);
+    const emptied = await page.locator('text=No LiftBuddy data on this device').isVisible() && (await v2Meta(page)) === null;
+    log('replace deletes nothing until the downloaded backup is chosen and matches this device', keptAfterDownload && staleRefused && emptied, { keptAfterDownload, staleRefused, emptied });
     // a corrupted backup is refused and writes nothing
     const bad = JSON.parse(fs.readFileSync(fileA, 'utf8')); bad.stores.routines[0].id = 'nope';
     const badFile = path.join(OUT, 'bad-v2-backup.json'); fs.writeFileSync(badFile, JSON.stringify(bad));
@@ -205,6 +214,81 @@ async function chooseAllConflicts(page) {
     const A = JSON.parse(fs.readFileSync(fileA, 'utf8')).stores, B = JSON.parse(fs.readFileSync(fileB, 'utf8')).stores;
     log('v2 backup round trip: restore into an empty device reproduces identical data', emptied && restored && JSON.stringify(A) === JSON.stringify(B), { emptied, restored });
     log('corrupted v2 backup refused; nothing written', refused, { refused });
+    await ctx.close();
+  }
+
+  // 8. Storage boundary (B1, B2, B3): db.js refuses invalid data and non-empty stores itself, whatever the UI did.
+  {
+    // runs inside the page with the app's own modules; `kv` is the synthetic fixture
+    const boundary = (page, step, kv) => page.evaluate(async ([step, kv]) => {
+      const db = await import(new URL('js/db.js', location.href).href);
+      const mig = await import(new URL('js/migrate/v1-to-v2.js', location.href).href);
+      const today = new Date().toISOString().slice(0, 10), now = Date.now();
+      const first = await mig.migrateV1(kv, { today, now });
+      const ready = await mig.migrateV1(kv, { today, now, decisions: { carryover: Object.fromEntries(first.proposals.conflicts.map(c => [c.exerciseId, c.options[0].id])) } });
+      const backup = { format: 'liftbuddy-v2-backup', formatVersion: 1, stores: { ...structuredClone(ready.records), sessions: [], entries: [], drafts: [],
+        backups: [{ id: 'v1-at-migration', format: 'liftbuddy-backup', formatVersion: 1, source: 'x', at: now, records: Object.entries(kv).map(([key, value]) => ({ key, value })) }], meta: { ...ready.meta, source: 'x' } } };
+      const attempt = async f => { try { await f(); return 'written'; } catch (e) { return e.message; } };
+      const out = {};
+      if (step === 'forged') {
+        const dup = structuredClone(ready); dup.records.exercises.push(structuredClone(dup.records.exercises[0]));
+        out.dupCommit = await attempt(() => db.commitMigration(dup, { sourceKv: kv, source: 'x' }));
+        const badMeta = structuredClone(ready); badMeta.meta = { schemaVersion: 2 };
+        out.metaCommit = await attempt(() => db.commitMigration(badMeta, { sourceKv: kv, source: 'x' }));
+        const dupBackup = structuredClone(backup); dupBackup.stores.exercises.push(structuredClone(dupBackup.stores.exercises[0]));
+        out.dupImport = await attempt(() => db.importV2(dupBackup)); // bypasses parseV2Backup
+      } else {
+        out.commit = await attempt(() => db.commitMigration(ready, { sourceKv: kv, source: 'x' }));
+        out.import = await attempt(() => db.importV2(backup));
+      }
+      out.after = (await db.inspectV2()).counts;
+      return out;
+    }, [step, kv]);
+
+    const { ctx, page } = await newPage(browser);
+    await page.goto(V2); await settle(page); // empty device
+    const forged = await boundary(page, 'forged', f.kv);
+    const nothing = Object.entries(forged.after).filter(([n]) => n !== 'import_v1').every(([, c]) => c === 0);
+    log('forged invalid migration and backup (duplicate ids, bad meta) refused at the database; nothing written',
+      /invalid/.test(forged.dupCommit) && /invalid/.test(forged.metaCommit) && /can't be restored/.test(forged.dupImport) && nothing, forged);
+
+    // B3: records but no meta. Boot must not treat it as empty, and both write paths must refuse.
+    await page.evaluate(() => new Promise(res => { const r = indexedDB.open('liftbuddy-v2'); r.onsuccess = e => { const d = e.target.result; const tx = d.transaction('exercises', 'readwrite');
+      tx.objectStore('exercises').put({ id: '11111111-1111-4111-8111-111111111111', name: 'Pre-existing', aliases: [], archived: false, updatedAt: 1, deleted: false }); tx.oncomplete = () => { d.close(); res(); }; }; }));
+    await page.goto(BASE + 'manifest.json'); await seedV1(page, f.kv); // v1 data present too: still must not offer migration
+    await page.goto(V2); await settle(page);
+    const safe = await page.locator('#safeMode').isVisible() && !(await page.locator('#commit').count()) && !(await page.locator('#restoreFile').count());
+    const guarded = await boundary(page, 'real', f.kv);
+    const untouched = guarded.after.exercises === 1 && guarded.after.meta === 0 && guarded.after.routines === 0;
+    log('records without meta: safe mode, and commit + restore both refuse; existing record not replaced',
+      safe && /already has v2 data/.test(guarded.commit) && /already has v2 data/.test(guarded.import) && untouched, { safe, commit: guarded.commit, import: guarded.import, after: guarded.after });
+    await ctx.close();
+  }
+
+  // 9. Preview race (B4): rapid edits + immediate Commit commit only the latest decisions
+  {
+    const { ctx, page } = await newPage(browser);
+    await page.goto(BASE + 'manifest.json'); await seedV1(page, f.kv);
+    await page.goto(V2); await settle(page); await chooseAllConflicts(page);
+    const race = await page.evaluate(() => {
+      const cb = document.querySelector('[data-merge]:not(:checked)'); // the look-alike pair, off by default
+      const id = cb.dataset.merge;
+      const flip = v => { const el = document.querySelector(`[data-merge="${id}"]`); el.checked = v; el.dispatchEvent(new Event('change')); };
+      flip(true); flip(false); flip(true); // three edits in one tick; the last one wins
+      const btn = document.getElementById('commit');
+      const disabledDuring = btn.disabled;
+      btn.click(); // immediate commit attempt while recomputing
+      return { id, disabledDuring };
+    });
+    await settle(page);
+    const committedEarly = (await v2Meta(page)) !== null;
+    const shownChecked = await page.locator(`[data-merge="${race.id}"]`).isChecked();
+    const radiosKept = await page.$$eval('input[type=radio][data-ex]', els => [...new Set(els.map(e => e.name))].every(n => document.querySelector(`input[name="${n}"]:checked`)));
+    await page.click('#commit'); await settle(page);
+    const merged = await page.evaluate(() => new Promise(res => { const r = indexedDB.open('liftbuddy-v2'); r.onsuccess = e => { const d = e.target.result; const g = d.transaction('exercises').objectStore('exercises').getAll(); g.onsuccess = () => { d.close();
+      res(g.result.some(x => [x.name, ...x.aliases].includes('Neutral Bar Overhead Ext.') && [x.name, ...x.aliases].includes('Neutral Bar Overhead Extension'))); }; }; }));
+    log('rapid edits: Commit disabled while recomputing, no early commit, latest decisions committed (B4)',
+      race.disabledDuring && !committedEarly && shownChecked && radiosKept && merged, { ...race, committedEarly, shownChecked, radiosKept, merged });
     await ctx.close();
   }
 
@@ -254,6 +338,22 @@ async function chooseAllConflicts(page) {
         await settle(page);
         const version = await page.evaluate(() => new Promise(res => { const ch = new MessageChannel(); ch.port1.onmessage = e => res(e.data); navigator.serviceWorker.controller.postMessage({ type: 'GET_VERSION' }, [ch.port2]); setTimeout(() => res(null), 3000); }));
         log('new version: "Update ready" shown, no automatic reload; tapping it switches version', prompted && stayed && /-next$/.test(version || ''), { prompted, stayed, version });
+
+        // Two tabs: only the tab that tapped reloads; the other is told, not reloaded.
+        const pageB = await ctx.newPage();
+        await pageB.goto(V2); await settle(pageB);
+        await page.goto(V2); await settle(page);
+        for (const pg of [page, pageB]) await pg.evaluate(() => { window.__notReloaded = true; });
+        fs.writeFileSync(swFile, original.replace(/const VERSION = "([^"]+)"/, 'const VERSION = "$1-two"'));
+        await page.evaluate(() => navigator.serviceWorker.getRegistration().then(r => r.update()));
+        await Promise.all([page, pageB].map(pg => pg.locator('#update:not([hidden])').waitFor({ timeout: 10000 }).catch(() => {})));
+        await Promise.all([page.waitForEvent('load', { timeout: 10000 }).catch(() => null), page.click('#updateBtn').catch(() => {})]);
+        await settle(page); await pageB.waitForTimeout(1500);
+        const aReloaded = await page.evaluate(() => window.__notReloaded !== true);
+        const bStayed = await pageB.evaluate(() => window.__notReloaded === true);
+        const bTold = await pageB.locator('#update:not([hidden]) >> text=another tab').isVisible();
+        log('two tabs: only the tab that tapped Update reloads; the other is told and keeps running', aReloaded && bStayed && bTold, { aReloaded, bStayed, bTold });
+        await pageB.close();
       } finally { fs.writeFileSync(swFile, original); }
     }
     await ctx.close();

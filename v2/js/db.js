@@ -3,13 +3,15 @@
 // - liftbuddy-db (v1) is read-only: never written, never created, never version-bumped.
 // - "missing" (undefined) and "failed" (DbError thrown) are never the same thing.
 import { validateRecord } from './model/validate.js';
-export { parseV1Backup } from './migrate/backup-file.js';
+import { RECORD_STORES, validateDataset, validateMeta, expectedCounts } from './model/dataset.js';
+import { validateV2Backup, validateV1Snapshot } from './migrate/backup-file.js';
+export { parseV1Backup, parseV2Backup } from './migrate/backup-file.js';
+export { RECORD_STORES };
 
 export const V2_DB = 'liftbuddy-v2';
 export const V1_DB = 'liftbuddy-db';
 const V2_VERSION = 1;
 
-export const RECORD_STORES = ['exercises', 'routines', 'sequences', 'seqstate', 'overrides', 'dayrecords', 'importedWeights', 'sessions', 'entries'];
 // drafts: device-local, never synced (O19). quarantine: invalid records, copied aside.
 // backups: raw v1 snapshot taken at migration. import_v1: scratch copy of an imported v1 backup (R5).
 const OTHER_STORES = ['drafts', 'quarantine', 'backups', 'import_v1'];
@@ -73,6 +75,20 @@ export async function loadAll() {
   return { meta: await meta, data, invalid };
 }
 
+// What's on this device, for boot. Missing meta is NOT proof of an empty database:
+// 'empty'        nothing in any data store (an unfinished v1 import may sit in import_v1)
+// 'migrated'     meta present
+// 'inconsistent' records (or v1 snapshot/drafts) present but no meta: never migrate or restore over it
+export async function inspectV2() {
+  const db = await openV2();
+  const names = [...RECORD_STORES, 'drafts', 'backups', 'meta', 'import_v1'];
+  const tx = db.transaction(names, 'readonly'), counts = {};
+  await Promise.all([...names.map(n => req2p(tx.objectStore(n).count(), 'read').then(c => { counts[n] = c; })), txDone(tx)]);
+  const data = [...RECORD_STORES, 'drafts', 'backups'].reduce((a, n) => a + counts[n], 0);
+  const state = counts.meta ? 'migrated' : data ? 'inconsistent' : 'empty';
+  return { state, counts, scratch: counts.import_v1 > 0 };
+}
+
 /* ---------------- v1: read-only ---------------- */
 
 // Returns { kv } with every v1 record as stored (raw strings), or null if this
@@ -114,23 +130,47 @@ export async function writeScratch(kv, info) {
 }
 export async function readScratch() { const r = await get('import_v1', 'import'); return r || null; }
 
-/* ---------------- migration commit: ONE transaction ---------------- */
+/* ---------------- guarded write: ONE transaction ---------------- */
+
+// Writes `records` (+ backups + meta) into an EMPTY v2 database in one read-write transaction.
+// Inside that same transaction it first counts every data store and meta (so a missing meta
+// can't hide existing records), then writes, then counts again and aborts unless each store
+// holds exactly the expected number of distinct records. Any refusal aborts: nothing is written.
+async function writeIntoEmpty({ records, backups, meta, what }) {
+  const db = await openV2();
+  const guarded = [...RECORD_STORES, 'drafts', 'backups', 'meta'];
+  const tx = db.transaction(guarded, 'readwrite');
+  const done = txDone(tx);
+  const expect = { ...expectedCounts(records), backups: new Set(backups.map(b => b.id)).size, meta: 1, drafts: 0 };
+  let refused = null;
+  const countAll = () => Promise.all(guarded.map(n => new Promise((res, rej) => {
+    const r = tx.objectStore(n).count(); r.onsuccess = () => res([n, r.result]); r.onerror = () => rej(r.error);
+  })));
+  // Requests are chained from callbacks so the transaction never goes idle (and never auto-commits) in between.
+  countAll().then(before => {
+    const nonEmpty = before.filter(([, c]) => c > 0).map(([n, c]) => `${c} ${n}`);
+    if (nonEmpty.length) { refused = `This device already has v2 data (${nonEmpty.join(', ')}). Nothing was ${what}.`; tx.abort(); return; }
+    for (const s of RECORD_STORES) for (const rec of records[s] || []) tx.objectStore(s).put(rec);
+    for (const b of backups) tx.objectStore('backups').put(b);
+    tx.objectStore('meta').put(meta, 'meta');
+    return countAll().then(after => {
+      const off = after.filter(([n, c]) => c !== expect[n]).map(([n, c]) => `${n} ${c}/${expect[n]}`);
+      if (off.length) { refused = `Record counts didn't match after writing (${off.join(', ')}). Nothing was ${what}.`; tx.abort(); }
+    });
+  }).catch(e => { refused = `Checking the database failed (${e && e.message || e}). Nothing was ${what}.`; try { tx.abort(); } catch {} });
+  try { await done; } catch (e) { throw refused ? new DbError('refused', refused) : e; }
+  if (refused) throw new DbError('refused', refused);
+}
 
 export async function commitMigration(result, { sourceKv, source }) {
-  if (!result.ready) throw new Error('Migration is not ready to commit.');
-  const db = await openV2();
-  const stores = [...RECORD_STORES, 'meta', 'backups'];
-  const tx = db.transaction(stores, 'readwrite');
-  const done = txDone(tx);
-  const metaReq = tx.objectStore('meta').get('meta');
-  metaReq.onsuccess = () => {
-    if (metaReq.result) { tx.abort(); return; } // already migrated on this origin: write nothing
-    for (const [s, list] of Object.entries(result.records)) for (const rec of list) tx.objectStore(s).put(rec);
-    tx.objectStore('backups').put({ id: 'v1-at-migration', format: 'liftbuddy-backup', formatVersion: 1, source,
-      at: result.meta.migratedFrom.at, records: Object.entries(sourceKv).map(([key, value]) => ({ key, value })) });
-    tx.objectStore('meta').put({ ...result.meta, source }, 'meta');
-  };
-  try { await done; } catch (e) { if (!metaReq.result) throw e; throw new DbError('write', 'This device already has v2 data; nothing was written.'); }
+  if (!result || !result.ready) throw new DbError('refused', 'Migration is not ready to commit; nothing was written.');
+  // Re-check at the boundary: the UI is not trusted to have validated.
+  const problems = [...validateDataset(result.records), ...validateMeta(result.meta)];
+  const snapshot = problems.length ? null : { id: 'v1-at-migration', format: 'liftbuddy-backup', formatVersion: 1, source,
+    at: result.meta.migratedFrom.at, records: Object.entries(sourceKv || {}).map(([key, value]) => ({ key, value })) };
+  if (snapshot) problems.push(...validateV1Snapshot(snapshot));
+  if (problems.length) throw new DbError('refused', 'The migration result is invalid, so nothing was written:\n' + problems.slice(0, 10).join('\n'));
+  await writeIntoEmpty({ records: result.records, backups: [snapshot], meta: { ...result.meta, source }, what: 'written' });
 }
 
 /* ---------------- v2 backup (all stores, one read transaction) ---------------- */
@@ -144,35 +184,13 @@ export async function exportV2() {
   return { format: 'liftbuddy-v2-backup', formatVersion: 1, exportedAt: new Date().toISOString(), stores: out };
 }
 
-// Restores a v2 backup into an EMPTY v2 database, in one transaction. Every record is
-// validated first; any invalid record refuses the whole import (nothing is written).
-export function parseV2Backup(text) {
-  let b;
-  try { b = JSON.parse(text); } catch { throw new Error('That file is not valid JSON.'); }
-  if (!b || b.format !== 'liftbuddy-v2-backup' || b.formatVersion !== 1 || !b.stores || typeof b.stores !== 'object')
-    throw new Error('That file is not a LiftBuddy v2 backup.');
-  if (!b.stores.meta || b.stores.meta.schemaVersion !== 2) throw new Error('The backup has no v2 schema information.');
-  const problems = [];
-  for (const s of RECORD_STORES) {
-    if (!Array.isArray(b.stores[s])) { problems.push(`${s}: missing`); continue; }
-    b.stores[s].forEach(r => { const why = validateRecord(s, r); if (why) problems.push(`${s} ${r && r.id}: ${why}`); });
-  }
-  for (const s of ['drafts', 'backups']) if (b.stores[s] !== undefined && !Array.isArray(b.stores[s])) problems.push(`${s}: not a list`);
-  if (problems.length) throw new Error('The backup has invalid records, so nothing was restored:\n' + problems.slice(0, 10).join('\n'));
-  return b;
-}
+// Restores a parsed v2 backup into an EMPTY v2 database, in one transaction. Validated again
+// here (the boundary), whatever the caller did: any problem refuses the whole file.
 export async function importV2(b) {
-  const db = await openV2();
-  const names = [...RECORD_STORES, 'drafts', 'backups', 'meta'];
-  const tx = db.transaction(names, 'readwrite');
-  const done = txDone(tx);
-  const metaReq = tx.objectStore('meta').get('meta');
-  metaReq.onsuccess = () => {
-    if (metaReq.result) { tx.abort(); return; } // never merge into existing data
-    for (const s of [...RECORD_STORES, 'drafts', 'backups']) for (const r of b.stores[s] || []) tx.objectStore(s).put(r);
-    tx.objectStore('meta').put(b.stores.meta, 'meta');
-  };
-  try { await done; } catch (e) { if (!metaReq.result) throw e; throw new DbError('write', 'This device already has v2 data; nothing was restored.'); }
+  const problems = validateV2Backup(b);
+  if (problems.length) throw new DbError('refused', 'That backup can\'t be restored, so nothing was written:\n' + problems.slice(0, 10).join('\n'));
+  const records = Object.fromEntries(RECORD_STORES.map(s => [s, b.stores[s]]));
+  await writeIntoEmpty({ records, backups: b.stores.backups, meta: b.stores.meta, what: 'restored' });
 }
 
 // Deletes v2 data on this origin (preview testing only, behind a typed confirmation

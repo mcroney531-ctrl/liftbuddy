@@ -134,6 +134,12 @@ A minimal shell is enough: a debug screen listing the migrated data, so migratio
     - Production builds contain no service worker and no `_headers`.
   - **v2 manifest**, scoped to `/v2/`, with icons listed as `any` only. A real maskable icon needs a safe-zone asset (BACKLOG).
   - **v2 backup restore:** into an empty v2 database only, in one transaction. Every record is validated first, and any invalid record refuses the whole file. The round trip export → delete → restore → export gives identical data (tested).
+- **Review round 1 (GPT, `ea15887`): changes required, now fixed.**
+  - **Whole-dataset validation** (`v2/js/model/dataset.js`) runs before migration reports ready, before both commit paths write, and on every v2 restore. It checks every record, unique ids and dates, every reference, and one starting weight per exercise. Duplicate v1 routine/cycle ids, blank exercise names and duplicate backup keys are blockers.
+  - **Writes go only into an empty database:** the same read-write transaction counts every data store (not just `meta`), writes, then recounts and aborts on any mismatch. Records without `meta` open in safe mode with recovery copies, and a failed v1 read gets its own screen.
+  - **Preview has one decision state** with a generation guard. Commit is disabled while recomputing and recomputes from that state.
+  - **Merges the owner unticks can't happen through other merges**; the preview shows the resulting merge groups and routines.
+  - **Replace** deletes only after the owner picks the downloaded backup and it matches the device. **Only the tab that tapped Update reloads.**
 - **Moved to Phase 3:** flush-on-hide. Phase 2 has no debounced writes. The first ones are Day-screen drafts, and the rule applies there (§8 rule 4).
 
 **Acceptance.**
@@ -178,6 +184,7 @@ Then the **cutover release**: v2 at `/`, migrating automatically on first launch
 - Phase 2.
 - Answers to O1, O2, O3, O11, O12 and O17. (O5, O6, O14, O18 and O20 are decided.)
 - The O21 design checkpoint for Plan, the routine editor and History, before those screens are built. It runs in parallel with Phase 2.
+  - **Carry into that checkpoint:** migration keeps each alternative's own v1 sets×reps in `slot.legacyTargets` (the slot shows only the first exercise's). v2 doesn't display it; the routine-editor design decides whether it ever does. It must not be dropped.
 - **Phase 3 implementation gates** (architecture §4.6 and §9.2). Specify and test these before building the parts they cover:
   - **Scheduling:** assignment and replacement, moving pinned workouts, removing overrides, and `consumedAhead` across sequence edits and resets. The invariant holds across combined action sequences, including misses and rollover.
   - **Rollback:** a one-time transfer per rollback against a baseline, an idempotent log import, and tests for repeated v1.6 launches and roll-forwards.

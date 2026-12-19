@@ -21,3 +21,6 @@ fieldset { border: 1px solid #e3e9f4; border-radius: 10px; margin: 10px 0 0; pad
 .ex { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; } .ex .w { color: var(--muted); white-space: nowrap; }
 .card.update { border: 1.5px solid #b9c8f0; }
 details { margin-top: 8px; font-size: 13px; color: var(--muted); }
+.pre { white-space: pre-line; }
+.warn { color: #a3261b; font-weight: 600; }
+.row.bad { background: #fdecea; border-radius: 8px; }
