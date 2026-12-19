@@ -1,0 +1,189 @@
+# LiftBuddy: Implementation roadmap
+
+This proposal changes GPT's ordering. The reasons are in "Changes to the proposed ordering" below.
+Every phase ships as a pull request with a Netlify deploy preview, gets independent review from GPT, and is only merged after the owner tests it on the phone (O15).
+
+## Changes to the proposed ordering
+
+1. **A Phase 1.5 stabilization hotfix goes first (O13).** The rebuild runs for weeks while real data sits in the D2 overwrite bug, with no backup. A small patch to the current single file protects it now and produces the real-data export the migration is tested against.
+2. **Phases 3A and 3B merge into one cutover milestone.** v2 can't replace v1 until it answers *both* "what today" and "what weight last time". Shipping scheduling without logging means running two apps side by side.
+3. **Cloud sync moves after cutover, not into Phase 2.** Sync depends on the record shapes, which the scheduling and logging work will still adjust. Phase 2 bakes in sync-ready fields (`id`, `updatedAt`, `deleted`), so sync is additive later. Until then, local durability fixes plus Download backup cover the risk.
+4. **Mobile layout is not deferred to the redesign.** The current UI doesn't fit a phone (D1). The new screens are built mobile-first in Phase 3, and Phase 6 only changes the skin.
+5. **Phase 3C (library and history management) comes after sync.** By then history is safe off-device before features that edit and archive it land.
+
+## Phase overview
+
+| Phase | Name | Ships to prod? | Depends on |
+|---|---|---|---|
+| 1.5 | Stabilize current app | Yes (v1 patch) | — |
+| 2 | Foundation and data durability | No (previews only) | 1.5 (fixture) |
+| 3 | MVP: plan, day view, logging → **cutover** | **Yes** (v2 replaces v1) | 2 |
+| 4 | Cloud sync and backup | Yes | 3, O10 |
+| 5 | Library, history and routine management | Yes | 4 |
+| 6 | Visual redesign | Yes | 5 |
+
+Release verification runs in every phase (see "Every phase" at the end). There's no separate release phase at the end.
+
+---
+
+## Phase 1.5: Stabilize current app
+**Scope.** All changes are to the current `index.html`:
+- Stop the overwrite on a read failure (D2): only seed when the key is actually missing; on a real error, show a banner and don't write.
+- Fix the Cycles crash after a routine is deleted (D4).
+- Add a **Download backup** button that dumps every stored record as JSON, raw and including malformed values.
+- Request `navigator.storage.persist()`.
+
+- A minimal mobile header overflow fix (D1). The owner approved it.
+
+**Not in scope:** the service worker, the data model, or any refactoring.
+
+**Acceptance.**
+- A corrupted record is no longer overwritten. The Phase 0 probe case is inverted and passes.
+- The Cycles tab renders after a routine is deleted.
+- The backup file contains every key.
+
+**Verification.** Rerun the Phase 0 probe. Test on the phone via the deploy preview. The owner downloads a real backup and keeps it locally. It is **not** committed (O16).
+
+**Status (2026-12-18):** implemented in PR #2 (`3c5464c`).
+- **Automated:** `tests/probe/phase15-verify.js` passes 31/31 locally and against Deploy Preview #2. The Phase 0 probe rerun shows only the 7 targeted defects changed.
+- **Owner acceptance on Android Chrome, Deploy Preview #2: 4/4 passed.**
+  - **Header:** all 4 tabs, the logo, the week label and both arrows fit on screen.
+  - **Persistence:** an assigned workout and an entered weight survived a reload.
+  - **Backup:** the JSON export worked. GPT inspected it and found 4 valid records: 5 routines, 34 form-check links, 1 scheduled workout and 1 saved weight, with no read errors. The backup file is not committed (O16).
+  - **Cycles:** after a routine the cycle used was deleted, the cycle still rendered, showing "Deleted", with no crash.
+- **Observation (not a blocker):** the Day 7 workout pill on the cycle card is partly clipped at mobile width. Logged in BACKLOG for the mobile renovation.
+- **GPT code review of `3c5464c`: changes required, 5 findings, all fixed.**
+  - Week saves are now bound to the displayed week's key, and only the latest navigation is applied.
+  - A key can't be written until its read has completed, and the UI is locked until startup finishes.
+  - Existing routines are never re-seeded.
+  - Backup comes from a single read-only snapshot, and a failure produces no file.
+  - Exercise entries are validated before migration runs.
+  - Also: writes resolve only when the transaction commits, and the cycle editor labels deleted routines.
+  - `phase15-verify.js` now has 44 checks. All pass on the fix. 10 of the new checks fail on `3c5464c`, which shows they reproduce the reported bugs.
+- **GPT re-review of `3a7ba7d`: changes required.** Four of the five original findings were resolved. The fifth (week saves) had one leftover path, and the review raised three new items. All are fixed:
+  - **Week saves:** a calendar picker is bound to the week it was opened from, and it closes without saving if the displayed week changes.
+  - **First run:** routines are written once, after their exercises are populated.
+  - **Startup lock:** the locked controls are set `inert`, so the keyboard is blocked as well as the mouse.
+  - `phase15-verify.js` now runs 49/49. The 5 new checks fail on `3a7ba7d`.
+- **GPT round 3 of `03717be`: one item outstanding, now fixed.** All round-2 items were confirmed resolved. One round-1 finding hadn't been addressed: a failed or refused write only logged to the console, so the UI looked saved when it wasn't.
+  - Every refused or failed write now shows a red banner pinned to the bottom of the screen. It names the record and gives Reload, Download backup and Dismiss buttons.
+  - A later successful save of the same record clears the banner, because each save writes the whole record.
+  - `phase15-verify.js` now runs 53/53. Three of the 4 new checks fail on `03717be`. The 4th, the banner clearing after a good save, passes trivially there because no banner exists.
+- **GPT final review of `a5eddc1`: Approve with nits.** GPT reran its isolated failure scenario: the warning appears on a failed save, clears after a good save, and appears when a write to a protected record is refused. It inspected the new tests but did not rerun the full browser suite. Its one nit was to make clear that a backup exports saved data, not unsaved on-screen changes. Fixed by one added sentence in the save-failure banner; still 53/53.
+- **Remaining before merge:** owner phone verification on the Deploy Preview (5 steps), then the owner merges.
+
+## Phase 2: Foundation and data durability
+**Scope.**
+- Repo layout per architecture §2.2.
+- `db.js` with typed errors.
+- The data model (§3) with validators.
+- Migration v1→v2 with snapshot, validation, single-transaction commit and an untouched v1 database (§9).
+- Safe mode, error boundary, flush-on-hide (§8).
+- Backup export/import for v2.
+- Real `sw.js` with stamped version and update prompt (§10), plus `_headers`, the manifest icon split and safe-area meta.
+- Test harness: `node --test` and Playwright (needs approval to add the dev dependency), and CI.
+- Netlify: build command `node scripts/stamp-sw.js`, deploy previews on.
+
+A minimal shell is enough: a debug screen listing the migrated data, so migration can be checked on the phone.
+
+**Dependencies.** Phase 1.5 shipped (backup format exists), plus answers to O4, O8 and O9. O16 is answered: synthetic fixtures in git, real data verified locally only.
+
+**Acceptance.**
+- Synthetic fixtures (including malformed and edge-case values) migrate with every count check passing. The owner's real backup passes `scripts/verify-migration.js` locally.
+- "Import v1 backup" on a preview runs the full migration from a scratch store and never writes `liftbuddy-db` (R5).
+- Undated v1 weights become `ImportedWeight` records, not sessions (R3).
+- A migration preview shows the owner the merged exercise list and the imported weights.
+- The v1 database is byte-identical before and after.
+- Corrupt or missing records go to safe mode or quarantine, never a silent overwrite.
+- The app shell loads offline after the first visit.
+- A new deploy shows the update prompt and doesn't reload on its own.
+- CI is green.
+
+**Verification.**
+- Unit tests for the migration, validators and `db` error typing.
+- E2E: v1-seeded browser → v2 boots → reload persists → offline reload.
+- Phone: install the deploy preview, then check offline launch and the update prompt.
+
+## Phase 3: MVP and cutover
+**Scope.**
+- Bottom nav (O14).
+- Week screen with planned/missed/partial/complete states.
+- Day view: slot alternative switching (O6), prefilled last weight (§6), ±stepper, ✓ saves immediately, optional per-set logging (O5, O12), Finish workout, reopen.
+- Plan screen: sequence editor, sequence position, Skip / Push back a day, move/swap (O1–O3), day rollover (§4, R1, R4).
+- **Routine editor on the new model** (slots, alternatives, required flags, target sets×reps) and **form-check URL editing**. v1 has both, so cutover can't remove them (R6). Full library management stays in Phase 5.
+- **Rollback readiness (R7):** the v1.6 rollback build, the roll-forward delta import, and a rehearsal.
+- History list (read-only plus reopen).
+- Settings: backup.
+
+Then the **cutover release**: v2 at `/`, migrating automatically on first launch, once the rollback rehearsal has passed.
+
+**Dependencies.** Phase 2, plus answers to O1, O2, O3, O5, O6, O11, O12, O14 and O17.
+
+**Acceptance.**
+- Opening the app shows today's planned workout within one tap.
+- Every exercise shows its last weight.
+- Completing an exercise takes one tap when the weight is unchanged, two to three taps when it changes by 5 lb.
+- Auto-complete when all required slots are done.
+- A missed workout stays visible and **the sequence pointer doesn't advance**; the same workout projects onto the next free day (R1).
+- Editing the sequence doesn't change any past day (R4).
+- Moving one day changes no other day.
+- Push back a day only moves sequence days; pinned days stay put.
+- Every v1 editing capability exists in v2: routines, cycles→sequences, form checks (R6).
+- Rollback rehearsal: cut over → log → v1.6 shows the latest weight → roll forward → nothing lost (R7).
+- Editing a past session updates carryover correctly.
+
+**Verification.**
+- Unit tests for `schedule`, `session` and `carryover`: table-driven tests covering misses, moves, shifts, sequence edits, backfills and corrections.
+- E2E for the full logging loop on Chromium and WebKit.
+- Phone: one real gym session on the preview build, using a *copy* of real data (preview origin = separate storage), before the cutover merge.
+- Rollback rehearsal per architecture §9.2 on a preview, using an imported synthetic backup (R5).
+
+## Phase 4: Cloud sync and backup
+**Scope.**
+- Supabase project, the `records` table, Row Level Security and the trigger (needs approval to provision).
+- Email + password or email-code sign-in.
+- Outbox, push/pull, last-write-wins (§7.1).
+- Sync status in Settings.
+- Restore from cloud.
+- A separate project or test account for previews.
+
+**Dependencies.** Phase 3 and O10.
+
+**Acceptance.**
+- With airplane mode on, logging works and syncs when back online.
+- A fresh install plus sign-in restores everything.
+- Edits on two devices to different entries both survive.
+- A paused or unreachable backend never blocks local use and shows a visible status.
+- No preview build can write to the production project.
+
+**Verification.**
+- Unit tests for last-write-wins merge and the outbox.
+- E2E against a local or test Supabase.
+- Phone: restore onto a second browser/device.
+
+## Phase 5: Library, history and routine management
+**Scope.**
+- Exercise library CRUD with archive (never delete when history exists).
+- Routine editor using slots, required flags and alternatives from the library. Fixes P3 by construction.
+- Exercise detail with dated history.
+- Form-check URLs: fill in the 32 missing links and the 3 unused ones (P5), if the owner wants them.
+
+**Acceptance.**
+- Renaming or archiving an exercise keeps its history and carryover.
+- Deleting a routine leaves past sessions intact and readable.
+
+**Verification.** Unit and E2E tests for rename, archive and delete against existing history.
+
+## Phase 6: Visual redesign
+**Scope.** Branding, type, color, motion and icons. No changes to data or logic.
+
+**Acceptance.** The full E2E suite passes unchanged.
+
+---
+
+## Every phase
+- The pull request includes: a short description of what changed and why, test results, and anything not verified.
+- GPT reviews the diff and this doc's acceptance list before merge.
+- Owner tests on the phone using the deploy preview.
+- For any change touching `db/`, `model/`, `migrate/` or `sync/`, the migration fixture test and the backup round-trip test must pass.
+- Product decisions made during a phase are recorded in PRODUCT_DECISIONS.md.

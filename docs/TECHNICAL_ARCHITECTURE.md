@@ -1,0 +1,346 @@
+# LiftBuddy: Technical architecture
+
+This is a proposal for GPT's architectural review. Nothing here is built yet.
+
+**Review status:** GPT reviewed this at `c964c03` and conditionally approved it. The 7 required corrections (R1–R7) are written into the sections below and listed in §13. The architecture is still not authorized for implementation.
+It reconciles PRODUCT_DECISIONS.md (L# locked, O# open) with PHASE0_DISCOVERY.md (D# findings).
+
+The guiding constraint is a personal app with one user, one phone (maybe two devices), and a few hundred kilobytes of data per year. Anything that needs a server we run, a build toolchain we maintain, or a sync engine written from scratch has to justify itself.
+
+---
+
+## 1. Summary of recommendations
+
+| Area | Recommendation |
+|---|---|
+| UI stack | **Modular vanilla JS** using native ES modules. No framework and no bundler. |
+| Local storage | **IndexedDB**, in a **new database** (`liftbuddy-v2`). The old `liftbuddy-db` is kept read-only for rollback. |
+| Data model | Stable UUIDs. The exercise library is separate from routines. Sessions store snapshots, so history survives template edits. |
+| Scheduling | **Sequence progression is separate from calendar projection (R1).** A pointer advances only on recorded outcomes. Upcoming days are projected from the pointer. Past days are frozen as day records, so edits never rewrite history (R4). |
+| Session state | **Derived** from the session's exercise entries, plus one optional `finishedAt`. No stored status field that can drift. |
+| Cloud | **Supabase** (Postgres + Auth). One generic `records` table. Small local-first push/pull sync. Conflicts are resolved on **both** push (server-side guard) and pull. The outbox is updated in the same transaction as the data. Deletions sync as tombstones. The pull cursor is gap-free (R2). Added *after* the local model is stable. |
+| Service worker | Real `sw.js`, precache with a version stamped at deploy time, prompt-to-update. Never swaps code during a workout. |
+| Build | **None**, except one zero-dependency Node script that Netlify runs to stamp the service worker's version and file list. |
+| Tests | `node --test` for the logic (no dependencies). Playwright for end-to-end runs at phone size on Chromium and WebKit. GitHub Actions on every pull request. |
+| Deploy | Git push → pull request → Netlify deploy preview tested on the phone → merge to `main` → production. |
+
+---
+
+## 2. Architecture and modules
+
+### 2.1 Why vanilla, and the alternative considered
+
+**The requirements:** about 6 screens of lists, forms and steppers; one user; offline use; files maintained by AI tools.
+
+The real defects in the current code come from **forgetting a re-render** and **no HTML escaping** (D-findings, P7). Neither needs a framework. Both are fixed by structure:
+
+- One store with `subscribe()`. Every screen is a `render(state)` function, and the router re-renders the active screen whenever state changes.
+- An `html` tagged template that escapes every interpolated value by default. Raw HTML is only allowed by an explicit `raw()` call. This replaces all 25 bare `innerHTML` interpolations.
+- Inputs being typed into (weight fields) update the DOM in place instead of re-rendering the whole screen, so focus isn't lost.
+
+| Option | Pros | Cons | Verdict |
+|---|---|---|---|
+| **Vanilla ES modules** (recommended) | No dependencies or build. Netlify serves the files as-is. Easy for any tool to read. | We hand-write a small store, router and escape helper, about 150 lines. Focus handling is manual. | Fits. |
+| Preact + htm (~4 KB, vendored, no build) | Declarative re-rendering, escaping by default, focus kept automatically. | One dependency to vendor and update. A second mental model in the codebase. | **Fallback.** Reconsider if the Day view (Phase 3) shows the manual-render approach fighting us. |
+| React/Svelte/Vue + Vite | Ecosystem, components. | Adds a build toolchain and dependency churn. Overkill for 6 screens. | Rejected. |
+
+### 2.2 File layout (target)
+
+```
+index.html            app shell only
+css/app.css
+js/
+  main.js             boot: open DB → migrate if needed → validate → render
+  store.js            state + subscribe/dispatch
+  db.js               IndexedDB wrapper (typed errors, transactions)
+  model/
+    ids.js            crypto.randomUUID wrapper
+    schedule.js       planned workout for a date (pure)
+    session.js        derived session status (pure)
+    carryover.js      last-weight lookup (pure)
+    validate.js       record shape checks
+  migrate/
+    v1-to-v2.js       old kv data → new stores (pure transform + writer)
+  sync/
+    supabase.js       Phase 4
+  ui/
+    html.js           escaping template tag
+    router.js         screen switch + bottom nav
+    screens/week.js, day.js, plan.js, library.js, history.js, settings.js
+sw.js
+manifest.json, icons
+scripts/stamp-sw.js   Netlify build step (Node, no deps)
+tests/unit/*.test.js  node --test
+tests/e2e/*.spec.js   Playwright
+_headers              no-store on sw.js
+```
+
+Uploading by hand stops being workable at this file count. That is the main reason for O15 (git-based deploy).
+
+---
+
+## 3. Data model
+
+Every record has `{ id, updatedAt, deleted }`. `id` is a UUID that never changes. `updatedAt` is a client timestamp in milliseconds. `deleted` is a soft-delete flag. Records are never hard-deleted. This shape is what makes Phase 4 sync an add-on rather than a rewrite.
+
+```
+Exercise   { id, name, formCheckUrl?, archived, ...base }
+Routine    { id, name, colorId, slots: Slot[], archived, ...base }
+Slot       { id, num, label, note, required, exerciseIds: string[], targetSets?, targetReps? }
+Sequence   { id, name, steps: (routineId | 'rest')[], ...base }
+SeqState   { id:'active', sequenceId, pointer, lastRolloverDate, ...base }  // progression (R1)
+Override   { id, date, value: routineId | 'rest' | 'none', ...base }        // manual pins, future dates
+DayRecord  { id, date, planned: routineId | 'rest' | 'none', source: 'sequence' | 'manual',
+             stepIndex?, outcome: 'done' | 'partial' | 'missed' | 'rest' | 'skipped' | 'none', ...base } // frozen past (R4)
+ImportedWeight { id, exerciseId, weight, sourceKey, sourceKind: 'weights' | 'lastsession',
+             importedAt, ...base }                                            // undated v1 values (R3)
+Session    { id, date, routineId, routineSnapshot: {name, colorId, slots:[{id,num,label,required}]},
+             finishedAt?, ...base }
+Entry      { id, sessionId, slotId, exerciseId, exerciseName,  // name snapshot
+             weight?: number, sets?: [{weight?, reps?}], completedAt?, ...base }
+Meta       { schemaVersion, migratedFrom?, lastBackupAt?, syncCursor? }
+```
+
+Decisions this encodes:
+- **History survives template edits (L16):** sessions snapshot the routine's name and slots, and entries snapshot the exercise name. Renaming or deleting a routine or exercise doesn't touch history. Archived (not deleted) library items still resolve.
+- **History follows the exercise (L15):** entries reference `exerciseId`, not `routineId:name` as today.
+- **Weights are numbers.** Today they are strings, and they get parsed at migration.
+- **Entries are their own records, not an array inside the session.** That gives an immediate per-exercise save (L20), small writes, and per-entry conflict resolution in sync.
+
+IndexedDB layout: one object store per record type. Indexes: `entries.by_exercise`, `entries.by_session`, `sessions.by_date`, `overrides.by_date`. All of the data fits in memory, so the app loads everything at boot and the indexes are only used for targeted reads.
+
+---
+
+## 4. Scheduling semantics (revised for R1 and R4)
+
+The first draft computed every date's workout from calendar distance to an anchor. **GPT (R1) correctly flagged that this contradicts L9.** Under that formula the sequence advances one step per calendar day whether or not you trained, so a missed workout is silently passed over. The revision splits the model into three parts:
+
+| Part | What it is | Stored? |
+|---|---|---|
+| **Progression** | `SeqState.pointer`: the next sequence step that hasn't been used up | Yes |
+| **Projection** | Today and future days, computed from the pointer plus manual overrides | No (pure function) |
+| **History** | One `DayRecord` per past day: what was planned and what happened | Yes, written once at rollover, never recomputed |
+
+### 4.1 Projection (today and future, pure function)
+
+```
+project(fromDate = today, seqState, sequence, overrides):
+  k = 0
+  for each date d ≥ fromDate:
+    if override on d      → planned(d) = override.value   (source 'manual'; consumes no step)
+    else                  → planned(d) = sequence.steps[(pointer + k) mod len]; k++   (source 'sequence')
+```
+
+### 4.2 Progression (only these events move the pointer)
+
+| Event | Pointer effect |
+|---|---|
+| A sequence-sourced **workout** day rolls over with a session (≥1 completed entry: done or partial) | +1 |
+| A sequence-sourced **workout** day rolls over with **no** session (**missed**) | **none (L9)**. The same workout projects onto the next free day. |
+| A sequence-sourced **rest** day rolls over | +1 (rest "happens" by the day passing; assumes O1 = rest is a step) |
+| **Skip** (explicit, L8) | +1, and the day records `skipped` |
+| **Move** a sequence day to another date (L7) | +1 (the step leaves the queue), plus an Override on the target date |
+| Manual (override) day rolls over | none. Manual days never touch progression. |
+| Sequence edited or replaced | The pointer is mapped or reset by an explicit choice in the editor. Past days are unaffected (R4). |
+
+**Rollover** runs on app start and at midnight while open. For each day from `lastRolloverDate + 1` through yesterday, it computes that day's projection *from the state before that day*, writes the frozen `DayRecord`, then applies the progression rule. Days are processed one at a time, so a two-week gap with the app closed is replayed exactly.
+
+**Today** is projected live and only frozen at rollover. That way the pointer never moves mid-day, and completing today's workout doesn't change what today shows.
+
+### 4.3 Explicit actions (L7, L8, O2, O3)
+- **Move/swap:** writes overrides on the dates involved only. Moving a sequence day takes its step out of the queue (pointer +1 at the move), so the same workout doesn't project twice. Swapping two future days pins both.
+- **Skip:** advances past the pointer's workout without doing it.
+- **Push back a day ("Shift plan from here"):** writes a `rest` override on the chosen date. Projection automatically moves every *sequence* day after it by one, and pinned manual days stay put (O3).
+- **Missed workout:** nothing automatic. The Day view on today shows "Chest (missed Mon)" and offers Do it today (default), Skip, or Move.
+
+### 4.4 History never changes (R4)
+- Past days render only from `DayRecord`s, never from the current sequence. Editing, reordering or deleting a sequence or routine can't change what a past day says was planned.
+- The `planned` value on a `DayRecord` is a routine id. Routines are archived, never hard-deleted (L16), so it always resolves. If not, the day shows a "Deleted workout" label.
+
+### 4.5 Open sub-decisions (add to O1–O3)
+- **O1a.** Repeated misses: after Chest is missed Mon–Wed, should Tue and Wed each record "missed Chest", or only Mon, with Tue and Wed shown as unplanned? Recommendation: record only the first miss per pointer position, so history isn't flooded with repeats.
+- **O1b.** Does a **partial** session count as using up the step? Recommendation: yes. You did that workout, just shorter.
+
+### 4.6 Mapping existing data
+- Current cycle (Days 1–7) → a 7-step `Sequence`. `SeqState.pointer` is set so that **today** projects the same workout the current app shows today. `lastRolloverDate` = yesterday.
+- Current week assignments for **past** dates → `DayRecord`s with `source:'manual'` and outcome `none` (v1 has no completion data). Assignments for **today and later** → `Override`s.
+- Cycle Mode off → no `SeqState`. Overrides only, which matches today's view.
+
+## 5. Workout lifecycle
+
+The status is **derived**, never stored:
+
+```
+no session                                  → planned (or missed if date < today)
+session, no completed entries               → planned (session shell; harmless)
+some required slots done                    → in progress / partial
+every required slot has a completed entry   → complete           (auto, L21)
+finishedAt set                              → finished            (manual, L21)
+```
+
+- **Start:** the first completed entry creates the session. Opening the day view doesn't create one.
+- **Reopen and correct (L22):** edit or un-complete any entry and the status is re-derived. Clearing `finishedAt` reopens a manually finished session.
+- **Partial sessions** stay partial indefinitely. There is no closing ritual.
+- **Changing the workout on a date that already has a session:** the session keeps its snapshot. The new plan shows beside it and the session isn't destroyed. That edge case gets an E2E test.
+
+## 6. Weight carryover
+
+```
+lastWeight(exerciseId) = weight of the most recent completed Entry for that exercise
+                         ordered by session.date, then completedAt; excluding deleted
+```
+
+- It's computed on read, not stored as a "last session" value. So **correcting** a past session updates carryover automatically when that session is the latest, and has no effect when it isn't. Backfilling an older date never overrides a newer value.
+- **Per-set entries:** use the top set (O5) for carryover. The day view shows the full previous line, for example "Last: 135 · 145 · 145".
+- **Imported old values (R3, O9)** are **not** turned into sessions. They are kept as undated `ImportedWeight` fallback records:
+  - Carryover order: the latest dated `Entry` for the exercise → otherwise its `ImportedWeight` → otherwise blank.
+  - They never appear as a dated workout in History. Exercise detail lists them under "From the old app (undated)".
+  - When the same exercise has several imported values (Chest vs Chest/Tri, `weights` vs `lastsession`), every value is kept with its source key. Which one feeds carryover is decided in the migration preview (O9).
+- A blank weight (bodyweight, O11) still counts as completed but never overwrites a numeric carryover.
+
+---
+
+## 7. Cloud backend
+
+Requirement L24: cloud-backed, offline-capable, minimal owner effort. Local IndexedDB stays the **source of truth on the device**. The cloud is the sync channel and the off-device copy.
+
+| | **Supabase** (recommended) | Firebase Firestore | Netlify Functions + Blobs | No backend (export file only) |
+|---|---|---|---|---|
+| Offline and sync | We write about 150 lines of push/pull | Built into the SDK (its own IndexedDB cache) | We write sync **and** auth | n/a |
+| Auth | Email + password or 6-digit email code | Email + password | Has to be built | n/a |
+| Cost | $0. Free tier **pauses after 7 days of low activity**; Pro **$25/mo** removes that | $0 at this scale (1 GiB, 50k reads/day free) | $0 | $0 |
+| Lock-in / inspectability | Plain Postgres, SQL-readable, easy to export | Proprietary data model; the SDK owns local storage | Low | None |
+| Fit with "keep IndexedDB" (L25) | Yes | **No**: Firestore's cache would replace our local layer | Yes | Yes |
+| Maintenance | Low; one table + Row Level Security policy | Low | Highest (our own server code) | Owner has to remember to back up |
+
+**Why Supabase over Firestore:** we keep our own local layer, which is testable, inspectable and vendor-neutral, and the data stays in plain SQL. The cost of that is writing a small sync module. Firestore removes the sync code, but couples the whole local persistence layer to Google's SDK and makes testing harder (emulator).
+
+**The pause caveat:** a paused project only stops *syncing*. The app keeps working locally, shows "Sync paused", and resumes after a one-click restore in the dashboard. If that friction is unacceptable, the options are $25/mo or Firestore. → **O10.**
+
+**Auth in an installed iOS app:** the home-screen app has storage separate from Safari, so a magic *link* opens in the wrong place. Use **email + password** or a **6-digit email code** entered inside the installed app. You sign in once per device.
+
+### 7.1 Sync design (Phase 4, revised for R2)
+
+**Server.**
+```
+records(id uuid pk, user_id uuid, kind text, data jsonb,
+        rev bigint,                -- per-record logical version (see "Ordering")
+        device_id text, deleted bool,
+        server_seq bigint)         -- per-user, gap-free, assigned by trigger
+user_seq(user_id pk, last_seq bigint)
+```
+Row Level Security: `user_id = auth.uid()`. Clients write only through one Postgres function, `push_records(batch)`. Direct table writes are revoked.
+
+**Ordering (no clock trust).** Each local edit sets `rev = max(localRev, highest rev seen for that record) + 1`, with `device_id` as the tiebreaker. The comparison is `(rev, device_id)`, never wall-clock time.
+
+**Push. Conflicts are enforced on the server too.** `push_records` upserts a record **only if** the incoming `(rev, device_id)` is greater than the stored one. Otherwise it rejects that record and returns the server's copy. That one rule stops **stale writes**: a device offline for weeks can't overwrite newer data, because the database refuses it.
+
+**Pull. Conflicts are enforced on the client too.** A pulled record is applied only if it beats the local copy, compared by `(rev, device_id)`. A local record with unsynced edits that beats the pulled one is kept and stays queued.
+
+**Outbox durability.** Every local write puts the data record **and** its outbox entry in the **same IndexedDB transaction**. So a saved change is either both stored and queued, or neither. An outbox entry is removed only after the server acknowledges *that exact rev*. If the record changed again meanwhile, the entry stays.
+
+**Deletions.** Deletions are **tombstones**: `deleted: true` with a bumped rev, synced like any edit. Nothing is ever hard-deleted, locally or on the server, so a deletion can't be "resurrected" by a stale device. With LWW, a delete followed by a newer edit means the edit wins, and the reverse means the delete wins.
+
+**Cursor correctness.** Timestamps can commit out of order, so a pull cursor based on them can skip records. Instead, the trigger takes a row lock on `user_seq` and assigns `server_seq = last_seq + 1`. Commits for one user are therefore strictly ordered, and the client pulls `server_seq > cursor ORDER BY server_seq`. The cursor advances only after the pulled batch is committed locally. Re-applying a record is harmless because the comparison is idempotent.
+
+**When it runs:** app start, after each save (debounced about 2 s), on `visibilitychange→hidden`, and on `online`. There is no background sync (iOS doesn't support it).
+
+**Recovery.** On a new phone or after a reinstall, sign in and do a full pull (`cursor = 0`). "Restore from cloud" uses the same path. **Download / Import backup** (JSON) always stays available and doesn't depend on any vendor.
+
+**Preview deploys** point at a separate Supabase project. Previews are a different origin, so they can't see the production phone storage anyway.
+
+**Tests:** unit tests cover push rejection, out-of-order pulls, tombstones beating stale edits and vice versa, an outbox entry surviving a crash between write and push, and cursor replay.
+
+## 8. Durability rules (fixes D2, D3, D5, D6)
+
+1. `db.get` returns `undefined` for a missing key and **throws** only for real errors. "Not found" and "failed" are never treated the same.
+2. **Seeding only happens** when `meta` is absent **and** the old v1 database is absent or empty. Any read error puts the app in **safe mode**: a read-only banner, no writes, and a "Download raw backup" action.
+3. Every record is validated on load (`validate.js`). An invalid record is quarantined (copied to a `quarantine` store and skipped) and never overwritten.
+4. Saves are immediate per entry (L20). Any remaining debounced write is flushed on `visibilitychange→hidden` and `pagehide`.
+5. `navigator.storage.persist()` is requested on first run.
+6. User-cleared values (form-check URLs) are stored as explicit empty values, never re-seeded (D5).
+7. Global `error` / `unhandledrejection` handlers show a visible error card instead of a blank page.
+
+## 9. Migrating existing data, validation and rollback
+
+1. On first boot of v2: if `liftbuddy-v2` has no `meta` and `liftbuddy-db` has data, **read the old database (read-only)**.
+2. **Snapshot:** write the raw v1 key-value dump into `liftbuddy-v2.backups`, in the same format as the v1.5 backup file, and offer a download.
+3. **Transform** (a pure function, unit-tested against **synthetic, sanitized fixtures** per O16):
+   - build the exercise library (merged by name plus the O8 alias list)
+   - routines with slots (groups → slots, ungrouped exercises → their own slot, O4 required flags)
+   - cycle → sequence + `SeqState` (§4.6), and weeks → `DayRecord`s / `Override`s
+   - v1 weights and last-session values → `ImportedWeight` (R3)
+   - form checks → `exercise.formCheckUrl`
+4. **Validate before committing:** count checks (routines, exercises per routine, every old weight value accounted for, every assigned date accounted for). Any mismatch aborts without writing and shows the report.
+5. **Commit** everything in a single IndexedDB transaction, then set `meta.schemaVersion = 2`.
+6. **Old database untouched:** `liftbuddy-db` is never written, and **its version is never bumped**. A bump would make the old build's `indexedDB.open('liftbuddy-db', 1)` fail with a VersionError.
+7. Later schema changes: `meta.schemaVersion` plus an ordered list of small migration functions, each with a unit test.
+
+### 9.1 Importing a backup for testing across origins (R5)
+
+Preview deploys and production have different origins, so their IndexedDB storage is separate. Testing migration on a preview needs an explicit import:
+
+- **v2 Settings → "Import v1 backup"**, available on every build. The prod copy only appears behind a confirm step.
+  1. It accepts only `format: 'liftbuddy-backup'`, `formatVersion: 1`, the file the v1.5 button produces. It checks each record's shape, but raw values may be malformed and are kept as-is.
+  2. It refuses to run if this origin already holds v2 data, unless the owner types a confirmation. In that case it first downloads a backup of the current v2 data.
+  3. It writes the raw records into a **scratch** store (`liftbuddy-v2.import_v1`), not into `liftbuddy-db`, then runs the same migration (steps 2–5) from that store. Production's real v1 database is never written by an import.
+  4. It shows the same migration preview and validation report as a real first boot.
+- **Local real-data verification (O16).** The owner downloads a real backup and runs `node scripts/verify-migration.js <file>` on their own machine. The transform plus validation report run in Node, and nothing is uploaded or committed. Previews can also import the real file in the owner's own phone browser. That stays on-device.
+- **Round trip:** a v2 "Download backup" file imported into a fresh origin must reproduce identical v2 data (Phase 2 test).
+
+### 9.2 Rollback after cutover (R7)
+
+A rollback means redeploying the v1 build. The risk is workouts logged in v2 between cutover and rollback, which v1 can't see.
+
+**Rules that make rollback safe:**
+1. Nothing in v2 deletes or rewrites `liftbuddy-db`, and nothing in the rollback build deletes `liftbuddy-v2`. Both stores survive in both directions.
+2. **A rollback build is prepared and tested before cutover, not improvised.** It is "v1.6": the v1.5 code plus one boot step. If `liftbuddy-v2` exists, it reads (never writes) the latest weight per exercise from v2 entries and imported weights. It then writes them into v1's `weights` / `lastsession` keys for the matching `routineId:exerciseName`, so the old app shows current "last weights". A backup of the v1 keys is made first. It touches nothing else.
+3. Session history logged in v2 stays in `liftbuddy-v2`, invisible to v1 but intact. The v2 backup file also contains it.
+4. **Rolling forward again:** v2 boots and finds its data intact. It then runs a **delta import**: any v1 `weights` / `lastsession` values that changed after the cutover snapshot (compared against `liftbuddy-v2.backups`) are added as `ImportedWeight` records marked "logged during rollback". Nothing is overwritten.
+5. Phase 3 acceptance includes a rehearsal on a preview: cut over → log a workout → deploy v1.6 → confirm the weight shows → roll forward → confirm nothing is lost.
+
+## 10. Service worker and updates
+
+- `sw.js` precaches the app shell (HTML, CSS, JS modules, icons, manifest). `scripts/stamp-sw.js` runs as Netlify's build command and writes `VERSION = <commit SHA>` and the file list into it. There's no manual version bumping and no forgotten files.
+- Strategy: the app shell is cache-first; Google Fonts use a runtime cache (stale-while-revalidate). Supabase calls bypass the service worker.
+- Updates: the new service worker installs in the background, and the app shows "Update ready: reload". It **never** calls `skipWaiting()` on its own, so code never changes in the middle of a session. Tapping the prompt sends `SKIP_WAITING` and reloads.
+- `_headers`: `Cache-Control: no-store` on `/sw.js`. Netlify's default `max-age=0, must-revalidate` is fine for everything else.
+- Registration: `register('/sw.js')`. No `?v=` query is needed once the version is stamped into the file itself.
+- Manifest: split the 512 icon into separate `any` and `maskable` entries. Add `viewport-fit=cover` and safe-area padding (D8).
+
+## 11. Mobile navigation and screens (L1, L4, L5, O14)
+
+Bottom nav: **Week · Plan · Library · History**. The gear on the Week header opens Settings (account, sync status, backup/import, about/version).
+
+| Screen | Purpose |
+|---|---|
+| **Week** (landing) | 7 rows showing planned / in-progress / complete / missed states. Swipe or arrows change the week. "Today" is highlighted. Tap a day to open Day. |
+| **Day** | Answers both core questions. Slots in order. Each slot shows the selected alternative (tap to switch), last weight prefilled, a ±5 stepper, tap the number to type, and ✓ to complete (saves immediately). Expand for per-set logging. "Finish workout". Move/swap/shift actions live in a day menu. |
+| **Plan** | Edit sequences and the active sequence position (pointer). Skip and push back a day. Lists upcoming overrides. |
+| **Library** | Routines (slots, alternatives, required flags, target sets×reps) and Exercises (name, form-check URL, archive). |
+| **History** | Sessions by date (no charts). Tap to open and correct. Exercise detail lists that exercise's dated entries. |
+| **Settings** | Account and sync, backup/import, safe-mode tools, app version. |
+
+Styling: reuse the current colors and fonts with mobile-first layout rules. The visual redesign (deferred) only changes the skin.
+
+## 12. Testing and release verification
+
+- **Unit (`node --test`, no install):** `schedule` (projection, progression and rollover replay), `session` (status derivation), `carryover` (including ImportedWeight fallback), `validate`, `migrate/v1-to-v2` (synthetic, sanitized fixtures plus edge cases: renamed exercises, deleted routines referenced by cycles, corrupt values, empty database), and `html` escaping.
+- **E2E (Playwright, 390×844, Chromium + WebKit):** first run; migration from a seeded v1 database; log a workout → reload → persists; auto-complete; reopen and correct; move/shift; offline reload; service worker update prompt; a read failure leads to safe mode with no write.
+- **Data-integrity gate on every PR touching `db/`, `model/`, `migrate/` or `sync/`:** the migration fixture test must pass, and a round-trip test runs export → import → export and checks the files are identical. Real personal data is never committed (O16). It is verified locally with `scripts/verify-migration.js`.
+- **CI:** one GitHub Actions workflow on every pull request runs unit tests plus Playwright. This uses the free Actions minutes and adds no services.
+- **Release checklist (phone, on the deploy preview):** install to home screen; offline launch; log one exercise; reload; update prompt; check backup download. About 5 minutes per release.
+
+Playwright is the only dev dependency (`devDependencies`, never shipped). It needs approval at Phase 2 because installing dependencies wasn't authorized for this planning phase.
+
+## 13. GPT architecture review: required corrections (at `c964c03`)
+
+| # | Finding | Resolution | Where |
+|---|---|---|---|
+| R1 | The date-based projection advanced the sequence on missed days, contradicting L9 | Progression (a pointer moved by outcomes) is separate from projection; history is frozen per day | §4.1–4.3 |
+| R2 | Sync conflicts only resolved on pull; stale writes, outbox durability, deletions and cursor gaps not handled | Server-side guarded push function; `(rev, device_id)` ordering; outbox written in the same transaction; tombstones; gap-free per-user `server_seq` cursor | §7.1 |
+| R3 | Imported undated weights were turned into fake dated workouts | `ImportedWeight` records, used only when no dated entry exists | §3, §6 |
+| R4 | Sequence edits could change how past days display | Past days render only from frozen `DayRecord`s | §4.4 |
+| R5 | No defined way to test migration across separate preview and production origins | Explicit "Import v1 backup" into a scratch store, plus a local Node verifier for real data | §9.1 |
+| R6 | Routine editing was scheduled after cutover, which would remove a feature v1 has | A routine editor (and form-check editing) moves into the Phase 3 cutover scope | IMPLEMENTATION_ROADMAP Phase 3 |
+| R7 | No recovery for workouts logged in v2 if a rollback happens | Prepared "v1.6" rollback build that reads v2's latest weights; both databases preserved; delta import on roll-forward; rehearsed before cutover | §9.2 |
