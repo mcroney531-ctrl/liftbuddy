@@ -1,6 +1,6 @@
 // Phase 2 foundation E2E (Playwright, synthetic data only — O16).
 // Run: python3 -m http.server 8765 --bind 127.0.0.1  (repo root), then: node tests/e2e/phase2-foundation.cjs
-const { chromium } = require('playwright');
+const target = require('./lib/target.cjs');
 const fs = require('fs');
 const path = require('path');
 const BASE = process.env.LB_URL || 'http://127.0.0.1:8765/';
@@ -31,8 +31,8 @@ const v2Meta = page => page.evaluate(() => new Promise(async res => {
   r.onsuccess = e => { const db = e.target.result; if (!db.objectStoreNames.contains('meta')) { db.close(); return res(null); }
     const g = db.transaction('meta').objectStore('meta').get('meta'); g.onsuccess = () => { db.close(); res(g.result || null); }; };
 }));
-async function newPage(browser, viewport = { width: 390, height: 844 }) {
-  const ctx = await browser.newContext({ viewport, acceptDownloads: true });
+async function newPage(browser) {
+  const ctx = await browser.newContext(target.contextOptions({ acceptDownloads: true }));
   const page = await ctx.newPage(); page._errors = [];
   page.on('pageerror', e => page._errors.push(e.message));
   return { ctx, page };
@@ -49,7 +49,8 @@ async function chooseAllConflicts(page) {
 (async () => {
   const { v1Fixture } = await import('../fixtures/v1-synthetic.js');
   const f = v1Fixture({ today: new Date().toISOString().slice(0, 10) });
-  const browser = await chromium.launch();
+  console.log(`Browser: ${target.label}`);
+  const browser = await target.launch();
 
   // 1. Migrate from v1 data on the same origin; v1 untouched; persists on reload; v1 app still works
   {
@@ -71,9 +72,9 @@ async function chooseAllConflicts(page) {
     log('v1 on device: preview shown, all checks pass, commit gated on weight choices (O9)', previewShown && checksOk && commitDisabledBefore && commitEnabled, { previewShown, checksOk, commitDisabledBefore, commitEnabled });
     log('commit writes v2 and it persists across reload', dataShown && persisted && meta && meta.schemaVersion === 2, { dataShown, persisted });
     log('v1 database byte-identical and still version 1 after migration', JSON.stringify(before) === JSON.stringify(after) && after.version === 1, { version: after && after.version });
-    await page.screenshot({ path: path.join(OUT, 'migrated-390.png'), fullPage: true });
+    await page.screenshot({ path: path.join(OUT, 'migrated.png'), fullPage: true });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    log('390px: no horizontal overflow', overflow <= 0, { overflow });
+    log('phone width: no horizontal overflow', overflow <= 0, { overflow, width: await page.evaluate(() => window.innerWidth) });
     // v1 app on the same origin still loads its data with no fault
     await page.goto(BASE); await settle(page);
     const faultVisible = await page.locator('#faultBanner').isVisible();

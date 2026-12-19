@@ -4,5 +4,8 @@
   "description": "LiftBuddy workout planner (v1 at /, v2 in progress under /v2/)",
   "scripts": {
     "test": "node --test tests/unit/*.test.js"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
   }
 }

@@ -1,9 +1,10 @@
-# Netlify build config.
-# Production (main → liftbuddyapp.netlify.app) serves v1 only: the v2 work-in-progress
-# folder is removed from production builds so it can't touch real data on that origin.
-# Deploy previews keep /v2/ (separate origin, separate storage) for phone testing.
+# Netlify build config. scripts/build.mjs copies only the served files into dist/:
+# production gets v1 only; deploy previews also get /v2/ (separate origin, separate storage).
+# Test tooling (node_modules, tests, docs, scripts) is never published.
 [build]
-  publish = "."
+  command = "node scripts/build.mjs"
+  publish = "dist"
 
-[context.production]
-  command = "rm -rf v2"
+[build.environment]
+  # Playwright is a dev dependency for CI only; never download browsers on Netlify.
+  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1"

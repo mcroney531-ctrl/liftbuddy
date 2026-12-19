@@ -105,7 +105,7 @@ A minimal shell is enough: a debug screen listing the migrated data, so migratio
 **Parallel track:** the owner + GPT design checkpoint for Plan, the routine editor and History (O21) runs alongside Phase 2 and doesn't block it.
 
 **Status (2026-12-19): authorized by the owner; in progress on PR #4.**
-- **Where v2 lives until cutover:** `/v2/`. `netlify.toml` deletes `v2/` from production builds, so production keeps serving v1 only and v2 can't touch real data on that origin. Deploy previews keep `/v2/`. They're a separate origin, so they're tested with "Import v1 backup".
+- **Where v2 lives until cutover:** `/v2/`. The Netlify build (`scripts/build.mjs`, run from `netlify.toml`) leaves `v2/` out of production builds, so production keeps serving v1 only and v2 can't touch real data on that origin. Deploy previews keep `/v2/`. They're a separate origin, so they're tested with "Import v1 backup".
 - **Slice 1, done:**
   - `db.js`, with typed errors and read-only, never-create access to v1;
   - IDs (UUIDv4, and RFC 4122 UUIDv5);
@@ -117,11 +117,18 @@ A minimal shell is enough: a debug screen listing the migrated data, so migratio
   - v2 backup download;
   - `scripts/verify-migration.mjs` for local real-data checks (O16).
 - **Tests:** unit tests `node --test tests/unit/*.test.js` (21, no dependencies). Browser test `tests/e2e/phase2-foundation.cjs` (12). The v1 suite is unchanged at 53/53.
+- **Slice 2, done (owner approved Playwright and CI, 2026-12-19):**
+  - `playwright` 1.63.0 pinned as a dev dependency, with the lockfile committed.
+  - `.github/workflows/ci.yml` runs on every PR and on `main`:
+    - unit tests;
+    - the v2 browser tests on **mobile Chromium (Pixel 7)** and **mobile WebKit (iPhone 14)**;
+    - the v1 regression suite on Chromium.
+    - Tests run against `dist/`, the same files a deploy preview serves.
+  - `scripts/build.mjs` is the Netlify build. It publishes `dist/`: production gets the 5 v1 files only, and previews add `/v2/`. Test tooling is never published, and Netlify never downloads browsers.
 - **Remaining:**
-  - `sw.js`, the stamp script, `_headers`, and the manifest icon split;
+  - `sw.js` with a stamped version, `_headers`, and the manifest icon split;
   - v2 backup import with a round-trip test;
-  - flush-on-hide, once drafts exist;
-  - CI, which needs Playwright approved as a dev dependency.
+  - flush-on-hide, once drafts exist.
 
 **Acceptance.**
 - Synthetic fixtures (including malformed and edge-case values) migrate with every count check passing. The owner's real backup passes `scripts/verify-migration.js` locally.

@@ -1,0 +1,76 @@
+# Runs on every pull request (and on main after merge). Synthetic test data only (O16).
+# Tests run against dist/, the same files Netlify publishes for a deploy preview.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit tests (node --test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+
+  browser:
+    name: Browser tests (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: mobile Chromium
+            browser: chromium
+            device: Pixel 7
+          - label: mobile WebKit
+            browser: webkit
+            device: iPhone 14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install ${{ matrix.browser }}
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+      - name: Build preview site (v1 + v2) into dist/
+        run: node scripts/build.mjs
+      - name: Serve dist/
+        run: |
+          nohup python3 -m http.server 8765 --bind 127.0.0.1 --directory dist > /dev/null 2>&1 &
+          for i in $(seq 1 20); do curl -sf http://127.0.0.1:8765/v2/ > /dev/null && exit 0; sleep 0.5; done
+          echo "server did not start"; exit 1
+      - name: v2 foundation tests
+        env:
+          LB_BROWSER: ${{ matrix.browser }}
+          LB_DEVICE: ${{ matrix.device }}
+          LB_OUT: test-output/phase2
+        run: node tests/e2e/phase2-foundation.cjs
+      - name: v1 regression suite
+        if: matrix.browser == 'chromium'
+        env:
+          LB_OUT: test-output/phase15
+        run: node tests/probe/phase15-verify.js
+      - name: Upload test output on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-output-${{ matrix.browser }}
+          path: test-output/
+          retention-days: 7
