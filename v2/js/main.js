@@ -250,6 +250,9 @@ async function startReplace() {
 async function registerSW() {
   if (!('serviceWorker' in navigator)) return;
   let updateRequested = false, reloading = false;
+  // First visit: the new worker claims this page (clients.claim), which also fires controllerchange.
+  // That isn't an update, so it's ignored.
+  let hadController = !!navigator.serviceWorker.controller;
   const reg = await navigator.serviceWorker.register('sw.js', { scope: './' }); // scope stays /v2/
   const offer = w => {
     $('update').hidden = false;
@@ -263,6 +266,7 @@ async function registerSW() {
   // Reload only in the tab that asked for the update. Another tab that sees the new worker take over
   // keeps running and is told to reload when ready (draft-safe updates are a Phase 3 gate).
   navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) { hadController = true; return; }
     if (updateRequested) { if (!reloading) { reloading = true; location.reload(); } return; }
     $('update').hidden = false;
     $('update').querySelector('.sub').textContent = 'A new version was activated in another tab. Reload when you\'re ready.';

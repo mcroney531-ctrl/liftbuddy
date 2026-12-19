@@ -38,6 +38,9 @@ async function newPage(browser) {
   return { ctx, page };
 }
 const settle = p => p.waitForTimeout(500);
+// v2 renders after its modules load; on a remote preview that can take longer than a fixed wait
+const appReady = p => p.waitForFunction(() => { const a = document.getElementById('app'); return a && !/^\s*Loading…\s*$/.test(a.innerText); }, null, { timeout: 20000 }).then(() => settle(p));
+const gotoV2 = async (p, url = V2) => { await p.goto(url); await appReady(p); };
 // /v2/ with no v2 data shows either the empty screen or (if v1 data exists) a migration preview
 const shellShown = page => page.locator('#app >> text=/No LiftBuddy data on this device|Migration preview/').first().waitFor({ timeout: 10000 }).then(() => true, () => false);
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.webp': 'image/webp' };
@@ -60,7 +63,7 @@ async function offlineByOutage(browser, distDir) {
   try {
     await page.goto(url); await settle(page);
     await page.evaluate(() => navigator.serviceWorker.ready);
-    await page.reload(); await settle(page);
+    await page.reload(); await appReady(page);
     out.controlled = await page.evaluate(() => !!navigator.serviceWorker.controller);
     server.closeAllConnections(); await new Promise(r => server.close(r));
     out.serverDown = await fetch(url).then(() => false, () => true);
@@ -88,15 +91,18 @@ async function chooseAllConflicts(page) {
     const { ctx, page } = await newPage(browser);
     await page.goto(BASE + 'manifest.json'); await seedV1(page, f.kv);
     const before = await dumpV1(page);
-    await page.goto(V2); await settle(page);
+    await gotoV2(page);
     const previewShown = await page.locator('text=Migration preview').isVisible();
+    await page.evaluate(() => navigator.serviceWorker && navigator.serviceWorker.ready); await settle(page);
+    const firstVisitCard = await page.locator('#update').isVisible();
+    log('first visit: the worker taking control shows no update card', !firstVisitCard, { firstVisitCard });
     const checksOk = await page.$$eval('.checks tr', rows => rows.every(r => r.classList.contains('ok')));
     const commitDisabledBefore = await page.locator('#commit').isDisabled();
     await chooseAllConflicts(page);
     const commitEnabled = await page.locator('#commit').isEnabled();
     await page.click('#commit'); await settle(page);
     const dataShown = await page.locator('text=v2 data on this device').isVisible();
-    await page.reload(); await settle(page);
+    await page.reload(); await appReady(page);
     const persisted = await page.locator('text=v2 data on this device').isVisible();
     const after = await dumpV1(page);
     const meta = await v2Meta(page);
@@ -124,7 +130,7 @@ async function chooseAllConflicts(page) {
   // 2. Empty origin: nothing created in liftbuddy-db; import a v1.5 backup file → migrate
   {
     const { ctx, page } = await newPage(browser);
-    await page.goto(V2); await settle(page);
+    await gotoV2(page);
     const empty = await page.locator('text=No LiftBuddy data on this device').isVisible();
     const v1Created = await dumpV1(page);
     log('empty origin: shows import, and opening v2 never creates a v1 database', empty && v1Created === null, { v1Created });
@@ -151,7 +157,7 @@ async function chooseAllConflicts(page) {
   {
     const { ctx, page } = await newPage(browser);
     await page.goto(BASE + 'manifest.json'); await seedV1(page, { ...f.kv, 'liftbuddy:weights': '{not json' });
-    await page.goto(V2); await settle(page);
+    await gotoV2(page);
     const blocked = await page.locator("text=Can't migrate yet").isVisible();
     const disabled = await page.locator('#commit').isDisabled();
     log('unreadable v1 record: migration blocked, commit disabled, v2 not written', blocked && disabled && (await v2Meta(page)) === null, { blocked, disabled });
@@ -164,7 +170,7 @@ async function chooseAllConflicts(page) {
     const evil = '<img src=x onerror="window.__xss=1">';
     const r = JSON.parse(f.kv['liftbuddy:routines']); r[0].name = evil; r[0].exercises[0].name = evil;
     await page.goto(BASE + 'manifest.json'); await seedV1(page, { ...f.kv, 'liftbuddy:routines': JSON.stringify(r) });
-    await page.goto(V2); await settle(page); await chooseAllConflicts(page); await page.click('#commit'); await settle(page);
+    await gotoV2(page); await chooseAllConflicts(page); await page.click('#commit'); await settle(page);
     const xss = await page.evaluate(() => window.__xss === 1);
     const shown = await page.locator(`text=${evil}`).first().isVisible().catch(() => false);
     log('hostile names are escaped, not executed', !xss && shown, { xss, shown });
@@ -175,9 +181,9 @@ async function chooseAllConflicts(page) {
   {
     const { ctx, page } = await newPage(browser);
     await page.goto(BASE + 'manifest.json'); await seedV1(page, f.kv);
-    await page.goto(V2); await settle(page); await chooseAllConflicts(page); await page.click('#commit'); await settle(page);
+    await gotoV2(page); await chooseAllConflicts(page); await page.click('#commit'); await settle(page);
     await page.evaluate(() => new Promise(res => { const r = indexedDB.open('liftbuddy-v2'); r.onsuccess = e => { const db = e.target.result; const tx = db.transaction('routines', 'readwrite'); tx.objectStore('routines').put({ id: 'not-a-uuid', name: 'bad' }); tx.oncomplete = () => { db.close(); res(); }; }; }));
-    await page.reload(); await settle(page);
+    await page.reload(); await appReady(page);
     const shown = await page.locator('text=invalid record(s) set aside').isVisible();
     const still = await page.evaluate(() => new Promise(res => { const r = indexedDB.open('liftbuddy-v2'); r.onsuccess = e => { const db = e.target.result; const g = db.transaction('routines').objectStore('routines').get('not-a-uuid'); g.onsuccess = () => { const q = db.transaction('quarantine').objectStore('quarantine').getAll(); q.onsuccess = () => { db.close(); res({ original: !!g.result, quarantined: q.result.length }); }; }; }; }));
     log('invalid v2 record: reported, copied to quarantine, original left in place', shown && still.original && still.quarantined === 1, still);
@@ -188,7 +194,7 @@ async function chooseAllConflicts(page) {
   {
     const { ctx, page } = await newPage(browser);
     await page.goto(BASE + 'manifest.json'); await seedV1(page, f.kv);
-    await page.goto(V2); await settle(page); await chooseAllConflicts(page); await page.click('#commit'); await settle(page);
+    await gotoV2(page); await chooseAllConflicts(page); await page.click('#commit'); await settle(page);
     const grab = async () => { const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#dlV2')]); const p = path.join(OUT, `rt-${Date.now()}.json`); await dl.saveAs(p); return p; };
     const fileA = await grab();
     // Replace: the download alone deletes nothing; the owner must pick the saved file and it must match.
@@ -246,7 +252,7 @@ async function chooseAllConflicts(page) {
     }, [step, kv]);
 
     const { ctx, page } = await newPage(browser);
-    await page.goto(V2); await settle(page); // empty device
+    await gotoV2(page); // empty device
     const forged = await boundary(page, 'forged', f.kv);
     const nothing = Object.entries(forged.after).filter(([n]) => n !== 'import_v1').every(([, c]) => c === 0);
     log('forged invalid migration and backup (duplicate ids, bad meta) refused at the database; nothing written',
@@ -256,7 +262,7 @@ async function chooseAllConflicts(page) {
     await page.evaluate(() => new Promise(res => { const r = indexedDB.open('liftbuddy-v2'); r.onsuccess = e => { const d = e.target.result; const tx = d.transaction('exercises', 'readwrite');
       tx.objectStore('exercises').put({ id: '11111111-1111-4111-8111-111111111111', name: 'Pre-existing', aliases: [], archived: false, updatedAt: 1, deleted: false }); tx.oncomplete = () => { d.close(); res(); }; }; }));
     await page.goto(BASE + 'manifest.json'); await seedV1(page, f.kv); // v1 data present too: still must not offer migration
-    await page.goto(V2); await settle(page);
+    await gotoV2(page);
     const safe = await page.locator('#safeMode').isVisible() && !(await page.locator('#commit').count()) && !(await page.locator('#restoreFile').count());
     const guarded = await boundary(page, 'real', f.kv);
     const untouched = guarded.after.exercises === 1 && guarded.after.meta === 0 && guarded.after.routines === 0;
@@ -269,7 +275,7 @@ async function chooseAllConflicts(page) {
   {
     const { ctx, page } = await newPage(browser);
     await page.goto(BASE + 'manifest.json'); await seedV1(page, f.kv);
-    await page.goto(V2); await settle(page); await chooseAllConflicts(page);
+    await gotoV2(page); await chooseAllConflicts(page);
     const race = await page.evaluate(() => {
       const cb = document.querySelector('[data-merge]:not(:checked)'); // the look-alike pair, off by default
       const id = cb.dataset.merge;
@@ -295,7 +301,7 @@ async function chooseAllConflicts(page) {
   // 7. Service worker: scoped to /v2/, never controls v1; offline launch; update waits for the user
   {
     const { ctx, page } = await newPage(browser);
-    await page.goto(V2); await settle(page);
+    await gotoV2(page);
     const sw = await page.evaluate(async () => {
       if (!('serviceWorker' in navigator)) return { supported: false };
       const reg = await Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(() => r(null), 8000))]);
@@ -303,11 +309,11 @@ async function chooseAllConflicts(page) {
     });
     const scopeOk = sw.supported && sw.scope && new URL(sw.scope).pathname === '/v2/';
     log('service worker registered with scope /v2/ only', scopeOk, sw);
-    await page.reload(); await settle(page); // now controlled
+    await page.reload(); await appReady(page); // now controlled
     await page.goto(BASE); await settle(page);
     const v1Controlled = await page.evaluate(() => !!(navigator.serviceWorker && navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL.includes('/v2/')));
     log('v1 at / is never controlled by the v2 service worker', !v1Controlled, { v1Controlled });
-    await page.goto(V2); await settle(page);
+    await gotoV2(page);
     // Offline launch. Locally we serve dist/ from a server this test owns and shut it down: a real outage,
     // identical in every engine. (Playwright's WebKit offline emulation fails even service-worker-served
     // navigations with "internal error", so it can't test this.) Against a remote URL, fall back to emulation.
@@ -327,7 +333,7 @@ async function chooseAllConflicts(page) {
       const swFile = path.join(process.env.LB_DIST || 'dist', 'v2', 'sw.js');
       const original = fs.readFileSync(swFile, 'utf8');
       try {
-        await page.goto(V2); await settle(page);
+        await gotoV2(page);
         await page.evaluate(() => { window.__notReloaded = true; });
         fs.writeFileSync(swFile, original.replace(/const VERSION = "([^"]+)"/, 'const VERSION = "$1-next"'));
         await page.evaluate(() => navigator.serviceWorker.getRegistration().then(r => r.update()));
@@ -341,8 +347,8 @@ async function chooseAllConflicts(page) {
 
         // Two tabs: only the tab that tapped reloads; the other is told, not reloaded.
         const pageB = await ctx.newPage();
-        await pageB.goto(V2); await settle(pageB);
-        await page.goto(V2); await settle(page);
+        await gotoV2(pageB);
+        await gotoV2(page);
         for (const pg of [page, pageB]) await pg.evaluate(() => { window.__notReloaded = true; });
         fs.writeFileSync(swFile, original.replace(/const VERSION = "([^"]+)"/, 'const VERSION = "$1-two"'));
         await page.evaluate(() => navigator.serviceWorker.getRegistration().then(r => r.update()));
