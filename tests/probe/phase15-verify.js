@@ -42,6 +42,11 @@ const MON = mondayKey();
 async function freshPage(browser, opts = {}) {
   const ctx = await browser.newContext({ viewport: opts.viewport || { width: 390, height: 844 }, acceptDownloads: true, ...(opts.ctx || {}) });
   if (opts.initScript) await ctx.addInitScript(opts.initScript);
+  // Older fault tests drive the UI while records are protected, so the (correct) save-failure
+  // banner appears and would cover bottom controls. Let clicks pass through it there; the
+  // save-banner tests opt out (realSaveBanner) and click it for real.
+  if (!opts.realSaveBanner) await ctx.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
+    const st = document.createElement('style'); st.textContent = '#saveBanner{pointer-events:none}'; document.head.appendChild(st); }));
   const page = await ctx.newPage();
   page._errors = [];
   page.on('pageerror', e => page._errors.push(e.message));
@@ -505,6 +510,49 @@ async function syntheticDataset(browser) {
     await page.waitForTimeout(2300);
     const after = await page.evaluate(() => { const t = document.querySelector('.header-tab[data-tab="cycles"]'); t.focus(); return { inert: t.closest('.header-tabs').inert, focused: document.activeElement === t }; });
     log('startup lock blocks keyboard focus/activation, then releases', during.inert && !during.focused && !opened && !after.inert && after.focused, { during, opened, after });
+    await ctx.close();
+  }
+
+  // ================= GPT round 3: visible save failures =================
+  {
+    const CUR = `liftbuddy:week:${MON}`;
+    const seed = { ...DATA, 'liftbuddy:settings': JSON.stringify({ cycleMode: false, defaultCycleId: 'cyc1' }) };
+    const { ctx, page } = await seededPage(browser, seed, { realSaveBanner: true });
+    const bannerAtBoot = await page.locator('#saveBanner').isVisible();
+    await page.evaluate(k => { const orig = window.storage.set.bind(window.storage); window.__failWeek = true;
+      window.storage.set = async (key, v) => { if (key === k && window.__failWeek) throw new Error('simulated quota error'); return orig(key, v); }; }, CUR);
+    const assign = async () => {
+      await page.evaluate(() => document.querySelector('#calendarGrid .week-row .week-panel-gear').click()); await page.waitForTimeout(150);
+      await page.evaluate(() => document.querySelector('#calOptions .cal-option').click()); await settle(page);
+    };
+    await assign();
+    const failVisible = await page.locator('#saveBanner').isVisible();
+    const failText = await page.evaluate(() => (document.getElementById('saveBanner') || {}).textContent || '');
+    const dbFail = (await dumpDB(page))[CUR];
+    log('failed week save: banner visible, names the record, nothing written',
+      !bannerAtBoot && failVisible && /not saved/.test(failText) && failText.includes(CUR) && dbFail === seed[CUR],
+      { bannerAtBoot, failVisible, stored: dbFail });
+    await page.evaluate(() => { window.__failWeek = false; });
+    await assign();
+    const clearedVisible = await page.locator('#saveBanner').isVisible();
+    const dbOk = (await dumpDB(page))[CUR];
+    log('later successful save of the same record clears the banner', !clearedVisible && dbOk !== seed[CUR], { clearedVisible, stored: dbOk });
+    await page.evaluate(() => { window.__failWeek = true; }); await assign();
+    await page.click('#saveBanner [data-act="dismiss"]', { timeout: 3000 }).catch(() => {}); await page.waitForTimeout(100);
+    const dismissed = !(await page.locator('#saveBanner').isVisible());
+    await assign();
+    log('banner can be dismissed and reappears on the next failure', dismissed && await page.locator('#saveBanner').isVisible(), { dismissed });
+    await ctx.close();
+  }
+  // Faulted record: an attempted change is refused AND reported at the moment of the change
+  {
+    const seed = { ...DATA, 'liftbuddy:settings': '{not json' };
+    const { ctx, page } = await seededPage(browser, seed);
+    const bannerAtBoot = await page.locator('#saveBanner').isVisible();
+    await page.evaluate(() => handleCycleModeChange(false)); await settle(page);
+    const t = await page.evaluate(() => (document.getElementById('saveBanner') || {}).textContent || '');
+    const db = await dumpDB(page);
+    log('change to a protected (unreadable) record: refused and reported', !bannerAtBoot && /not saved/.test(t) && t.includes('liftbuddy:settings') && db['liftbuddy:settings'] === seed['liftbuddy:settings'], { bannerAtBoot });
     await ctx.close();
   }
 

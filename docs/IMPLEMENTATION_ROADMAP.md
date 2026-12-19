@@ -65,7 +65,11 @@ Release verification runs in every phase (see "Every phase" at the end). There's
   - **First run:** routines are written once, after their exercises are populated.
   - **Startup lock:** the locked controls are set `inert`, so the keyboard is blocked as well as the mouse.
   - `phase15-verify.js` now runs 49/49. The 5 new checks fail on `3a7ba7d`.
-- **Remaining before merge:** GPT re-review of round 2, then an owner re-check on the new Deploy Preview.
+- **GPT round 3 of `03717be`: one item outstanding, now fixed.** All round-2 items were confirmed resolved. One round-1 finding hadn't been addressed: a failed or refused write only logged to the console, so the UI looked saved when it wasn't.
+  - Every refused or failed write now shows a red banner pinned to the bottom of the screen. It names the record and gives Reload, Download backup and Dismiss buttons.
+  - A later successful save of the same record clears the banner, because each save writes the whole record.
+  - `phase15-verify.js` now runs 53/53. Three of the 4 new checks fail on `03717be`. The 4th, the banner clearing after a good save, passes trivially there because no banner exists.
+- **Remaining before merge:** GPT final review, then an owner re-check on the new Deploy Preview.
 
 ## Phase 2: Foundation and data durability
 **Scope.**

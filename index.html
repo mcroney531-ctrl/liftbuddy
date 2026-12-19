@@ -325,6 +325,9 @@ body { font-family: 'DM Sans', sans-serif; background: #f0f4f9; color: var(--tex
 .fault-title { font-weight: 700; margin-bottom: 4px; }
 .fault-sub { line-height: 1.45; margin-bottom: 6px; }
 .fault-list { margin: 0 0 10px 18px; font-size: 12px; line-height: 1.5; word-break: break-word; }
+.save-banner { display: none; position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); z-index: 1000; background: #fef2f2; border: 1.5px solid #fca5a5; border-radius: 12px; padding: 12px 14px; color: #7f1d1d; font-size: 13px; box-shadow: 0 6px 24px rgba(0,0,0,0.18); }
+.save-banner.visible { display: block; }
+.save-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .fault-btn, .backup-btn { font-family: 'DM Sans', sans-serif; font-size: 13px; font-weight: 600; color: white; background: var(--navy); border: none; border-radius: 10px; padding: 10px 16px; cursor: pointer; }
 .backup-body { padding: 16px 22px 18px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .backup-meta { font-size: 12px; color: var(--text-muted); }
@@ -375,6 +378,8 @@ body { font-family: 'DM Sans', sans-serif; background: #f0f4f9; color: var(--tex
 
 <!-- STORAGE FAULT BANNER (v1.5) -->
 <div class="fault-banner" id="faultBanner" role="alert"></div>
+<!-- SAVE FAILURE BANNER (v1.5): shown whenever a change could not be written -->
+<div class="save-banner" id="saveBanner" role="alert"></div>
 
 <!-- SCHEDULE VIEW -->
 <div class="view active" id="view-schedule">
@@ -853,6 +858,7 @@ function weekLabel(dates) {
 const APP_VERSION = '1.5.0';
 const storageFaults = new Map(); // key -> reason
 const readKeys = new Set();      // keys whose read completed as 'ok' or 'missing' this session
+const saveFailures = new Map();  // key -> reason; cleared when a later save of that key succeeds
 let routinesLoadStatus = null;   // 'ok' | 'missing' | 'fault'
 
 const isPlainObj  = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -881,11 +887,20 @@ async function readKey(key, isValid) {
   return { status: 'ok', data };
 }
 
+// Every refused or failed write is shown to the user (saveBanner): a change on screen
+// must never look saved when it isn't. Saves write the whole record, so a later
+// successful save of the same key also persists the earlier change and clears it.
+function noteSaveFailure(key, reason) {
+  saveFailures.set(key, reason);
+  renderSaveBanner();
+}
 async function writeKey(key, data) {
-  if (storageFaults.has(key)) { console.warn(`[LiftBuddy] Not saving ${key}: it could not be read safely.`); return false; }
-  if (!readKeys.has(key)) { console.warn(`[LiftBuddy] Not saving ${key}: it has not been read yet.`); return false; }
-  try { await window.storage.set(key, JSON.stringify(data)); return true; }
-  catch (e) { console.error(`[LiftBuddy] Save failed for ${key}:`, e); return false; }
+  if (storageFaults.has(key)) { console.warn(`[LiftBuddy] Not saving ${key}: it could not be read safely.`); noteSaveFailure(key, 'protected: it could not be read safely'); return false; }
+  if (!readKeys.has(key)) { console.warn(`[LiftBuddy] Not saving ${key}: it has not been read yet.`); noteSaveFailure(key, 'not loaded yet'); return false; }
+  try { await window.storage.set(key, JSON.stringify(data)); }
+  catch (e) { console.error(`[LiftBuddy] Save failed for ${key}:`, e); noteSaveFailure(key, 'write failed (' + (e && e.message || e) + ')'); return false; }
+  if (saveFailures.delete(key)) renderSaveBanner();
+  return true;
 }
 
 async function loadRoutines() {
@@ -972,6 +987,22 @@ function renderFaultBanner() {
     <ul class="fault-list">${items}</ul>
     <button class="fault-btn" type="button">⬇ Download backup</button>`;
   el.querySelector('.fault-btn').addEventListener('click', downloadBackup);
+  el.classList.add('visible');
+}
+
+function renderSaveBanner() {
+  const el = document.getElementById('saveBanner');
+  if (!el) return;
+  if (saveFailures.size === 0) { el.classList.remove('visible'); el.innerHTML = ''; return; }
+  const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const items = [...saveFailures.entries()].map(([k, why]) => `<li><code>${esc(k)}</code>: ${esc(why)}</li>`).join('');
+  el.innerHTML = `<div class="fault-title">⚠ Your change was not saved</div>
+    <div class="fault-sub">What's on screen may not match what's stored on this device. Reload to see what was actually saved, and try again.</div>
+    <ul class="fault-list">${items}</ul>
+    <div class="save-actions"><button class="fault-btn" type="button" data-act="reload">↻ Reload</button><button class="fault-btn" type="button" data-act="backup">⬇ Download backup</button><button class="fault-btn" type="button" data-act="dismiss">Dismiss</button></div>`;
+  el.querySelector('[data-act="reload"]').addEventListener('click', () => location.reload());
+  el.querySelector('[data-act="backup"]').addEventListener('click', downloadBackup);
+  el.querySelector('[data-act="dismiss"]').addEventListener('click', () => el.classList.remove('visible')); // shown again on the next failure
   el.classList.add('visible');
 }
 
