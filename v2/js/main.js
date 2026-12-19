@@ -275,7 +275,10 @@ async function registerSW() {
   if (reg.waiting && navigator.serviceWorker.controller) offer(reg.waiting);
   reg.addEventListener('updatefound', () => {
     const w = reg.installing;
-    w && w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w); });
+    // An update only if a worker already controlled the page when this install began. Checking at
+    // 'installed' instead races with the first worker's clients.claim() (seen in WebKit).
+    const isUpdate = !!navigator.serviceWorker.controller;
+    w && isUpdate && w.addEventListener('statechange', () => { if (w.state === 'installed') offer(w); });
   });
   // Reload only in the tab that asked for the update. Another tab that sees the new worker take over
   // keeps running and is told to reload when ready (draft-safe updates are a Phase 3 gate).

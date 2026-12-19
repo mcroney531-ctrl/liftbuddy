@@ -100,7 +100,8 @@ async function chooseAllConflicts(page) {
     const previewShown = await page.locator('text=Migration preview').isVisible();
     await page.evaluate(() => navigator.serviceWorker && navigator.serviceWorker.ready); await settle(page);
     const firstVisitCard = await page.locator('#update').isVisible();
-    log('first visit: the worker taking control shows no update card', !firstVisitCard, { firstVisitCard });
+    const cardText = firstVisitCard ? await page.locator('#update .sub').innerText() : null;
+    log('first visit: the worker taking control shows no update card', !firstVisitCard, { firstVisitCard, cardText });
     const checksOk = await page.$$eval('.checks tr', rows => rows.every(r => r.classList.contains('ok')));
     const commitDisabledBefore = await page.locator('#commit').isDisabled();
     await chooseAllConflicts(page);
