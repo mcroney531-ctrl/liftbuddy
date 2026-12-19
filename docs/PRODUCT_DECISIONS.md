@@ -17,8 +17,10 @@ Low friction, reliability and flexibility take priority over analytics, automati
 - **L1.** Mobile only. Desktop layout is not a requirement.
 - **L2.** Delivery stays a PWA.
 - **L3.** The functional renovation comes before the visual redesign.
+  - *2026-12-19:* Narrowed by L28. The Week/Day **interaction model** is now an MVP requirement, not later polish. What stays deferred is the detailed design of the other screens (L27).
 - **L4.** The weekly calendar remains the landing screen. Tapping a day opens a dedicated day view.
 - **L5.** Bottom navigation is to be evaluated (see O14).
+  - *2026-12-19:* Settled by O14: Week · Plan · Library · History, with Settings behind a gear.
 
 ### Scheduling
 - **L6.** Workouts follow a rolling sequence, not fixed weekday assignments. The sequence generates the planned schedule.
@@ -51,6 +53,18 @@ Low friction, reliability and flexibility take priority over analytics, automati
 
 ### Deferred
 - **L27.** Deferred: expanded demonstrations, technique cues and notes, analytics, and the visual and brand redesign.
+  - *2026-12-19:* The visual direction for Week and Day is no longer deferred (L28–L35). **Plan, the routine editor (Library) and History get their own design checkpoint before they're built (O21)**, so their design is a precondition for building them, not deferred past the MVP. Still deferred: the detailed design of the rest of Library (Phase 5) and of Settings, final design tokens and icon assets, technique content, and analytics.
+
+### Week and Day design checkpoint (owner + GPT, 2026-12-19)
+Source: `docs/design/VISUAL_INTERACTION_GUIDE.md`. The written guide takes precedence over its reference images.
+- **L28.** The Week/Day interaction model is a **Phase 3 MVP and cutover requirement**. The data model in Phase 2 must support it (TECHNICAL_ARCHITECTURE §14).
+- **L29.** **Week** is the landing screen: 7 compact day cards showing date, workout, category accent and status. Today stands out, and rest/open days are distinct. Its status comes from saved records. Scheduling actions (assign, move, swap, clear) are available without opening a routine editor, and none of them cascade to other dates.
+- **L30.** **Day** is a dedicated screen with one compact card per movement slot, in routine order. The slot label stays visible. Only the selected exercise is shown. Weight and completion sit in stable columns, long names wrap instead of pushing the controls, and cards never reorder.
+- **L31.** **Alternatives:** tapping the exercise name expands *that* card into a list of the slot's alternatives, each with its own last weight. One tap selects and collapses the list. A slot with one option has no selector. No left/right cycling.
+- **L32.** **Weight:** an always-visible inline − / value / + stepper, and tapping the value allows direct numeric entry. The previous weight is shown separately from the draft. With no history, the field shows an honest empty state, never a fabricated value or 0.
+- **L33.** **Completion:** one tap on the right-side circle saves the entry. The card turns solid navy with a green check and keeps its geometry and position. Its stepper is de-emphasized, and there's an explicit edit/reopen action for corrections. **A check appears only after the local write has committed**, and save or sync failures are always visible.
+- **L34.** **Session flow:** the workout auto-completes when every required slot is covered (L21). Bonus/optional slots stay loggable after that and never push progress past 100%. "Finish workout" is a small secondary action, not a full-width CTA. Leaving mid-workout keeps everything, with no closing ritual. Returning to Week after auto-complete must not create a second session.
+- **L35.** **Visual direction:** a "Performance Studio" look. Cobalt/navy primary, jewel tones identifying *workout categories*, neutral white movement cards, a bold upright sans-serif, quiet shadows, and navy reserved for completed cards. The guide's hex values are **proposed starting tokens, not locked**; contrast is checked on the real build. Routines keep the editable color concept. Layout: 320–430 CSS px with no horizontal overflow or clipping, roughly 44–48 px touch targets, and safe areas, the keyboard and installed-PWA mode accommodated.
 
 ---
 
@@ -59,10 +73,25 @@ Low friction, reliability and flexibility take priority over analytics, automati
 - **O13 (2026-12-18): approved.** Ship the Phase 1.5 stabilization hotfix to v1: no overwrite after read/parse failures, the Cycles crash fix, Download backup, persistent storage, and the minimal mobile header fix. Existing functionality and data formats are kept.
 - **O16 (2026-12-18): no real personal data in the repo.** Fixtures are synthetic or sanitized. Verifying migration against real data happens locally only (TECHNICAL_ARCHITECTURE §9.1).
 - **GPT architecture review at `c964c03`:** conditionally approved, with corrections R1–R7 (TECHNICAL_ARCHITECTURE §13). R6 changes the scope: routine editing must ship before cutover.
+- **O6 (2026-12-19): decided (design checkpoint).** Each stable routine slot preselects the exercise **most recently *completed*** in that slot, if it is still an available alternative. Otherwise it falls back to the first available alternative, and never fabricates past performance. Selecting or browsing an alternative is not completion and does not update this memory. An in-progress session resumes its own draft selection instead of recalculating (TECHNICAL_ARCHITECTURE §6.1).
+- **O14 (2026-12-19): decided (design checkpoint).** Bottom navigation is **Week · Plan · Library · History**, with Settings behind a gear on Week. Whether the tab bar shows on the Day screen is an implementation detail; workout space, reliable back navigation and session state take priority.
+- **Phase 1.5 (2026-12-19): shipped.** PR #2 merged and production verified. See IMPLEMENTATION_ROADMAP.
+- **O5 (2026-12-19): decided by the owner.** With per-set logging, carryover uses the **last completed working set**, not automatically the heaviest. History shows every set. Until a warm-up flag exists, the "last working set" is the last set in entered order that has a numeric weight (TECHNICAL_ARCHITECTURE §6).
+- **O18 (2026-12-19): decided by the owner.** Changing a completed slot takes one of two explicit actions, never inferred:
+  - **Correct** (I logged the wrong thing) replaces that entry.
+  - **Add another exercise** (I really did both) creates a second entry, and the slot still counts once toward required progress.
+  - The edit/reopen UI is designed as part of the O21 checkpoint or the Day build. Mechanics: TECHNICAL_ARCHITECTURE §5.1.
+- **O19 (2026-12-19): decided by the owner.** In-progress drafts (the selected alternative, unsaved weights) **stay on the device** and never sync. Completed entries and their session records sync. **This affects the Phase 2 schema**: there is a separate device-local `SessionDraft` store, excluded from sync and the outbox. It isn't only a Phase 4 concern.
+- **O20 (2026-12-19): decided by the owner.** The approved Week/Day visual direction **ships with the v2 MVP**. Functionality is built and validated incrementally, but no deliberately unfinished visual version is released.
+- **O4 (2026-12-19): decided by the owner.** Every slot is required for auto-complete except the "Bonus" (`+`) and "Occasional only" (`★`) slots, which are optional. Each slot has its own required toggle in the routine editor. Migration sets the flags this way, and they're confirmed in the migration preview.
+- **O8 (2026-12-19): decided by the owner.** Migration generates a **proposed merge list**, and the owner approves it in the migration preview. Exact same-named lifts across routines (Chest and Chest/Tri) are proposed as merges. **Ambiguous names are never merged automatically**, for example "Neutral Bar Overhead Extension" vs "Neutral Bar Overhead Ext.". They're listed for an explicit yes/no.
+- **O9 (2026-12-19): decided by the owner.** **Every** old weight is kept as an undated `ImportedWeight` record with its provenance: source key, routine, kind. These are never history entries or sessions (R3). Where one exercise has conflicting values, the **owner chooses** the starting weight in the migration preview. There's no automatic highest-weight rule.
+- Merge selections (O8) and conflicting-weight selections (O9) are **confirmed in the migration preview**. The owner doesn't sort through workout data by hand before Phase 2.
+- **O21 (2026-12-19): decided by the owner.** **Plan, the routine editor (Library) and History are designed before they're built**, through an owner + GPT checkpoint in the same format as the Week/Day guide. It runs in parallel with Phase 2, and must finish before Phase 3 builds those screens. Settings follows the Week/Day visual language without a separate checkpoint.
 
 ## Open: owner decision needed
 
-Each item has a recommendation. Nothing below is settled until the owner answers.
+Each item has a recommendation. Nothing below is settled until the owner answers. Owner-approved decisions live only in the sections above, never in this table.
 
 | ID | Question | Recommendation | Blocks |
 |---|---|---|---|
@@ -71,15 +100,9 @@ Each item has a recommendation. Nothing below is settled until the owner answers
 | **O1** | Is the sequence **one step per calendar day**, with Rest as a step? Or **workouts only**, placed on a training-day pattern such as Mon–Fri? | One step per day, Rest included. Existing 7-day cycles migrate one-to-one, and the model is easiest to predict. | Phase 3 |
 | **O2** | When a planned workout is missed, what does the app offer? | It stays on its date marked **missed**. Tapping it offers three actions: **Do it today** (move), **Shift plan from here** (L8) and **Skip**. No automatic action. | Phase 3 |
 | **O3** | Does "Shift plan from here" also move manually placed workouts? | No. Manual moves stay pinned to their dates. Only sequence-generated days shift. | Phase 3 |
-| **O4** | Which slots are required for auto-complete? | All slots are required except the "Bonus" (`+`) and "Occasional only" (`★`) slots, which are optional. Each slot gets a required toggle in the editor. | Phase 2 (migration) |
-| **O5** | With per-set logging, which weight carries over? | The **top (heaviest) set**. History shows every set. | Phase 3 |
-| **O6** | When the day view opens, which alternative in a slot is preselected? | The one **last used in that slot** for this routine, falling back to the first listed. | Phase 3 |
 | **O7** | Can you add an exercise that isn't in the routine during a session? | Not in the first build. Add it to the backlog. | Phase 3 |
-| **O8** | Exercise merges at migration. "Neutral Bar Overhead Extension" and "Neutral Bar Overhead Ext." look like the same lift. Same-named lifts across routines (Chest and Chest/Tri) merge automatically. | The owner reviews a generated merge list once, before cutover. | Phase 2 |
-| **O9** | Old weights have no dates, and Chest and Chest/Tri can hold different values for the same lift. What seeds "last weight"? | Import every old value as an "imported" history entry. Seed carryover from the most recently written value if that can be determined, otherwise the higher one. Show the owner a migration preview. | Phase 2 |
 | **O10** | Which cloud backend: Supabase or Firebase? (See TECHNICAL_ARCHITECTURE §7.) | **Supabase**, accepting that the free tier pauses after 7 days of low activity, or $25/mo for Pro. The alternative is Firebase, which doesn't pause but ties the local storage layer to the vendor. | Phase 4 |
 | **O11** | Weight step size and units. Also bodyweight lifts such as Pull-Ups. | lbs, ±5 buttons, tap to type any value. The weight field is optional, so a blank or "BW" entry still counts as completed. | Phase 3 |
 | **O12** | Does per-exercise logging record reps too? | Weight only by default (the "what did I use" question). Reps appear only in per-set mode. | Phase 3 |
-| **O14** | Which destinations go in the bottom nav? | **Week · Plan · Library · History**, with Settings behind a gear on the Week screen. | Phase 3 |
 | **O15** | Deploy workflow: keep uploading by hand, or move to git pushes with Netlify deploy previews? | Git-based, with a pull request per phase. Each PR gets a preview URL to test on the phone before merging. | Phase 2 |
 | **O17** | Keep target sets×reps on routine templates (shown or hidden)? | Keep them stored. Show them in the day view as a small hint. | Phase 3 |

@@ -2,7 +2,7 @@
 
 This is the living list: one line per item, grouped by phase. "Ref" points back to its source: P# is from the original handoff, D# from PHASE0_DISCOVERY, L#/O# from PRODUCT_DECISIONS, § from TECHNICAL_ARCHITECTURE. Mark an item done in the pull request that ships it, and add new items as they come up.
 
-## Phase 1.5: Stabilize current app (implemented on `claude/modest-cori-hnkr86`, awaiting review)
+## Phase 1.5: Stabilize current app (shipped 2026-12-19, PR #2, v1.5.0)
 | Item | Ref | Status |
 |---|---|---|
 | Don't write defaults over data after a read/parse failure; show a banner | D2 | done |
@@ -11,6 +11,9 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 | Request `navigator.storage.persist()` | D3 | done |
 | Header fits at phone widths (320–430px) | D1 | done |
 | Owner acceptance on Android Chrome (Deploy Preview #2): header, persistence, backup, cycles | — | passed 4/4 (2026-12-18) |
+| Visible feedback when a save fails or is refused (GPT round 3) | L33 | done |
+| Owner final phone verification on the final preview (adds the cycle editor's "Deleted" label) | — | passed 5/5 (2026-12-19) |
+| Merge and production verification | — | done: `4b1aa0c`; production byte-identical to `main`; 53/53 against production |
 | Workouts grid still 3 columns on phones; cycle editor 7-column grid cramped | D1 | open, moved to Phase 3 mobile screens |
 | Cycle card day pills (Day 7 seen) partly clipped at mobile width | D1 | open, moved to Phase 3 mobile screens; found in owner testing |
 
@@ -20,6 +23,11 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 | Module layout, `html` escaping tag, store and router | §2, P7 |
 | `db.js`: separate errors for not-found and failure; new `liftbuddy-v2` database | §8, §9 |
 | Data model with stable UUIDs and `updatedAt`/`deleted` | §3 |
+| Stable `Slot.id` assigned at migration and kept through edits | §3, §14, O6 |
+| Device-local `SessionDraft` store (not synced) | §3, O19 |
+| Session + Entry + draft-slot removal in one transaction; the UI reports completion only after commit | §5.1, L33 |
+| UUID IDs: UUIDv5 sessions (date + routine), UUIDv4-per-action entries via `pendingEntryId`; no overwrite on correction; session snapshot includes each slot's alternatives | §3, §5.1 |
+| `ImportedWeight` with provenance, `origin`, `observedAt`, `selectedForCarryover`; owner picks in the preview | §3, §6, O9 |
 | Validators, quarantine and safe mode | §8 |
 | Migration v1→v2: snapshot, transform, count validation, single transaction, v1 left untouched | §9 |
 | Undated v1 weights → `ImportedWeight` fallback records (not sessions) | R3 |
@@ -38,18 +46,29 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 ## Phase 3: MVP and cutover
 | Item | Ref |
 |---|---|
-| Bottom navigation | O14 |
-| Week screen with planned/missed/partial/complete states | L4, §11 |
+| **Design checkpoint: Plan, routine editor, History** (before building them) | O21 |
+| `tokens.css` from the guide's proposed tokens, normalized for contrast | L35, O20 |
+| Bottom navigation: Week · Plan · Library · History, gear → Settings | O14 |
+| Week screen: compact day cards, category accents, states from saved records, assign/move/swap/clear without a routine editor | L4, L29, §11 |
 | Mobile layout for every screen: no clipped pills or labels (cycle-card Day 7 pill clipping, from Phase 1.5 owner testing), no cramped multi-column grids | D1 |
-| Day view: slots, alternative switch, prefilled weight, ±stepper, ✓ immediate save | L17–L20, O6, O11 |
+| Day view: one card per slot, stable columns, slot label always visible | L30 |
+| Movement memory: preselect the last *completed* exercise per slot; drafts resume | O6, §6.1 |
+| Expandable alternative selector, each alternative with its own last weight; none for one-option slots | L31 |
+| Always-visible − / value / + stepper, direct entry, previous weight shown separately, honest empty state | L32, O11 |
+| ✓ immediate save; navy completed card with right-side green check, in place; explicit edit/reopen | L20, L33 |
+| Bonus/optional slots loggable after auto-complete; never over 100% | L34, O4 |
+| Correct vs Add another exercise on a completed slot | O18 |
+| Form check and per-set detail as on-demand secondary details | L30, L19 |
+| UX-01–UX-15 acceptance suite (synthetic fixtures) | design guide §8 |
 | Optional per-set logging | L19, O5, O12 |
-| Auto-complete + Finish workout + reopen | L21, L22, §5 |
-| Progression (pointer) + projection + day rollover with frozen DayRecords | §4, R1, R4 |
+| Auto-complete + small secondary Finish workout + reopen; no second session after auto-complete | L21, L22, L34, §5 |
+| Progression (pointer + `consumedAhead`) + projection + day rollover with frozen DayRecords | §4, §4.6, R1, R4 |
+| Schedule tests: Move/Swap/Clear never change other dates' projections (28-day window) | §4.6, L7 |
 | Plan screen: sequence editor, move/swap, Shift plan from here | L6–L9, O1–O3 |
 | Missed-day actions (Do today / Shift / Skip) | O2 |
 | History list (read and reopen) | L23 |
 | Routine editor on the new model (slots, alternatives, required) + form-check URL editing: v1 parity before cutover | R6 |
-| v1.6 rollback build (reads v2 latest weights into v1 keys) + roll-forward delta import | R7, §9.2 |
+| v1.6 rollback build (reads v2 latest weights into v1 keys; logs `liftbuddy:v16-weightlog`) + roll-forward delta import with `observedAt` | R7, §9.2 |
 | Cutover release and rollback rehearsal | §9.2 |
 
 ## Phase 4: Cloud sync
@@ -74,7 +93,8 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 ## Phase 6: Visual redesign
 | Item | Ref |
 |---|---|
-| Branding, type, color, motion | L27 |
+| Polish for whatever Phase 3 shipped in a provisional style; brand assets (logo, icons); motion | L27, L35 |
+| Detailed Settings design (Plan, the routine editor and History are designed before Phase 3, O21) | L27 |
 
 ## Parking lot (not scheduled)
 | Item | Ref |
