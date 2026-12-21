@@ -191,12 +191,14 @@ Then the **cutover release**: v2 at `/`, migrating automatically on first launch
 
 **Dependencies.**
 - Phase 2.
-- Answers to O1, O2, O3 and O11. (O5, O6, O12, O14, O17, O18, O20 and O22 are decided.)
+- ~~Answers to O1, O2, O3 and O11.~~ **Decided 2026-12-21** (owner + GPT walkthrough), with plan activation and active-plan editing. (O5, O6, O12, O14, O17, O18, O20 and O22 were already decided.)
+- Owner answers to SCHEDULING_SPEC Q-A to Q-G, Q-H (weight limits) and ROLLBACK_SPEC Q-R1 and Q-R2. Each has a recommendation the specs already follow; a different answer changes only the named section.
 - ~~The O21 design checkpoint for Plan, the routine editor and History.~~ **Delivered 2026-12-21** (design checkpoint 2, L36–L41).
   - The `slot.legacyTargets` question it carried is settled by O17: kept in the data and backups, never displayed.
 - **Phase 3 implementation gates** (architecture §4.6 and §9.2). Specify and test these before building the parts they cover:
   - **Scheduling:** assignment and replacement, moving pinned workouts, removing overrides, and `consumedAhead` across sequence edits and resets. The invariant holds across combined action sequences, including misses and rollover.
   - **Rollback:** a one-time transfer per rollback against a baseline, an idempotent log import, and tests for repeated v1.6 launches and roll-forwards.
+  - **Status 2026-12-21:** both are specified (`docs/SCHEDULING_SPEC.md`, `docs/ROLLBACK_SPEC.md`), pending independent review and owner approval. **Implementation is not authorized until then.**
 
 **Acceptance.**
 - Opening the app shows today's planned workout within one tap.
@@ -222,6 +224,26 @@ Then the **cutover release**: v2 at `/`, migrating automatically on first launch
 - Unit tests for `lastExercise` (§6.1): ties, deleted and undone entries, archived alternatives, drafts excluded.
 - Phone: one real gym session on the preview build, using a *copy* of real data (preview origin = separate storage), before the cutover merge.
 - Rollback rehearsal per architecture §9.2 on a preview, using an imported synthetic backup (R5).
+
+### Phase 3 implementation slices (proposed 2026-12-21)
+
+Each slice is its own PR with CI (unit + Chromium + WebKit) and an independent review, and the next one starts only after it merges. Production stays v1 until slice 3.11: the build ships `/v2/` only to deploy previews, so every slice before cutover is an **incremental preview release** the owner can try on the phone, with no effect on production. Every slice keeps Phase 2's durability gates (§8, round-trip backups, no real data in fixtures).
+
+| Slice | Contents | Depends on | Acceptance and verification |
+|---|---|---|---|
+| **3.1 Schema 3 and validation** | Schema 3 fields (SCHEDULING_SPEC §2, ROLLBACK_SPEC §6); the checked 2 → 3 upgrade; `Routine.v1Id` optional; `Exercise.v1Keys` from migration and backfill; full session/entry validation (lifts Phase 2's refusal); `inspectV2` validates meta; a v1 database without `kv` counts as inconsistent. No UI. | Spec approval | S19–S20; a backfill test that every weighted v1 key maps; a tampered-data test that fails closed; backups at schema 2 and 3 round-trip; existing 34 unit and 28 browser checks still pass. |
+| **3.2 Scheduling engine** | Pure `schedule` module: projection, rollover, every action, activation, active-plan edit remap, derived `consumedAhead`, revert. Transactions in `db.js`. No UI. | 3.1 | S1–S18 and the seeded 1,000-scenario combined generator (invariants I1–I11); E1–E9 as fixed cases; mutation check (each invariant fails when its rule is broken on purpose). |
+| **3.3 Logging core** | Session/entry/draft transactions (§5.1), derived status (§5), carryover with rollback observations (§6), movement memory (§6.1), weight parsing per O11 (lb, ±5, decimals, blank never replaces). No UI. | 3.1 | Unit tests for status, `lastWeight`, `lastExercise` (ties, deletions, corrections, backfills, rollback ranking, blank weights); duplicate-safety tests (retries, reloads, rapid taps simulated). |
+| **3.4 App shell and Week** | `tokens.css`, bottom nav (O14), Week from projection + DayRecords + sessions, rollover on boot/visible/midnight, Settings → backup and import. Read-only scheduling. | 3.2, 3.3 | UX-01, UX-13 (Week part), UX-28 (Week); E2E: miss shows missed and today repeats the workout; rollover after a mocked multi-day gap. |
+| **3.5 Day logging** | Day screen: slot cards, alternatives, stepper, ✓ commit, drafts, auto-complete, bonus, Finish, per-set weights only, form check, Correct / Add another. | 3.4 | UX-02 – UX-12, UX-15, UX-27; offline reload; failed-save injection; a phone session on the preview with synthetic data. |
+| **3.6 Week scheduling actions** | Assign/replace, Move, Swap, Clear, Skip, Shift with preview, Revert / undo move. | 3.2, 3.4 | E2E for each action plus reload; the 28-day no-cascade check in the browser against the engine's own output. |
+| **3.7 Plan** | Plan landing (active plan, next step, rotation), saved plans, + New, rotation editor (drag + up/down, replace, add workout/rest, remove, staged Save with preview), activation (starting step, today/tomorrow), delete/restore inactive plan. | 3.2, 3.4 | UX-16 – UX-18; activation-tomorrow survives reload and applies the next day; edit preview equals saved result; O22 plan delete → restore leaves history and sessions unchanged (PR #5 review item). |
+| **3.8 Library: routines** | Routine list, routine editor (name, color, slot order, required, ordered alternatives, staged Save), slot editor, exercise picker with Create exercise, required-slot and no-duplicate checks, archive/restore routine with plan flags. | 3.1, 3.4 | UX-19, UX-20, UX-14 (rename part); a v2-created routine validates without `v1Id` (PR #5 review item); archive → restore routine leaves history, sessions and schedule unchanged (PR #5 review item, Q-G). |
+| **3.9 Library: exercises, and History** | Exercise list and details (rename, form-check URL with clear, where used, last weight with date and provenance, View history); History Workouts (by month, snapshot detail, Edit entries); History Exercises and weight log, with rollback observations shown dated and marked, separate from undated migration values. | 3.3, 3.5 | UX-21, UX-23 – UX-26; a weight logged during rollback shows as a dated, marked observation (PR #5 review item). |
+| **3.10 Rollback build and roll-forward** | v1.6 on a `rollback/v1.6` branch (transfer, log, handoff worker, update banner); v2 roll-forward import (log and diff paths). | 3.1, 3.3 | ROLLBACK_SPEC §8 failure table as tests; the scripted 13-step rehearsal (R1–R13) on Chromium and WebKit; v1 regression suite (53) against v1.6. |
+| **3.11 Cutover release** | v2 at `/`, `/sw.js` at root with `no-store`, first-launch migration, v1 files removed from the production build. | All above; owner authorization | Phase 3 acceptance list; rehearsal R1–R10 on the phone against a branch deploy (needs the owner to enable one); one real gym session on a preview with a *copy* of real data (on device only); production verification as in Phase 2. **Needs explicit owner authorization naming the commit.** |
+
+Slices 3.2 and 3.3 can be reviewed in parallel. 3.6–3.9 can go in any order after their dependencies. 3.10 can start once 3.1 and 3.3 merge, so the rollback build is ready well before cutover.
 
 ## Phase 4: Cloud sync and backup
 **Scope.**

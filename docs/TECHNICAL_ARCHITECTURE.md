@@ -114,6 +114,8 @@ SessionDraft { id: date+':'+routineId, date, routineId,               // device-
 Meta       { schemaVersion, migratedFrom?, lastBackupAt?, syncCursor? }
 ```
 
+**Phase 3 additions (schema 3, proposed, see §17):** `SeqState.missRecordedFor` and `pendingActivation`; `Override.consumes`, `kind` and `actionId`; `DayRecord.sequenceId` and `occurrence` (audit only); `Exercise.v1Keys`; `ImportedWeight.observedDate` and `logId`; `Routine.v1Id` becomes optional; `SeqState.consumedAhead` becomes derived from `Override.consumes`. Details: `docs/SCHEDULING_SPEC.md` §2 and §10, `docs/ROLLBACK_SPEC.md` §6.
+
 Decisions this encodes:
 - **History survives template edits (L16):** sessions snapshot the routine's name and slots, and entries snapshot the exercise name. Renaming or deleting a routine or exercise doesn't touch history. Archived (not deleted) library items still resolve.
 - **History follows the exercise (L15):** entries reference `exerciseId`, not `routineId:name` as today.
@@ -130,6 +132,8 @@ IndexedDB layout: one object store per record type. Indexes: `entries.by_exercis
 ---
 
 ## 4. Scheduling semantics (revised for R1 and R4)
+
+> **2026-12-21:** The full rules are now in `docs/SCHEDULING_SPEC.md` (proposed, under review). It supersedes §4.1–4.5 and refines §4.6. This section is kept for the reasoning that led there.
 
 The first draft computed every date's workout from calendar distance to an anchor. **GPT (R1) correctly flagged that this contradicts L9.** Under that formula the sequence advances one step per calendar day whether or not you trained, so a missed workout is silently passed over. The revision splits the model into three parts:
 
@@ -178,6 +182,9 @@ project(fromDate = today, seqState, sequence, overrides):
 - The `planned` value on a `DayRecord` is a routine id. Routines are archived, never hard-deleted (L16), so it always resolves. If not, the day shows a "Deleted workout" label.
 
 ### 4.5 Open sub-decisions (add to O1–O3)
+
+*Decided 2026-12-21: O1a = one miss per pending occurrence, later days unplanned; O1b = a partial session uses up its step (PRODUCT_DECISIONS, SCHEDULING_SPEC §5.2).*
+
 - **O1a.** Repeated misses: after Chest is missed Mon–Wed, should Tue and Wed each record "missed Chest", or only Mon, with Tue and Wed shown as unplanned? Recommendation: record only the first miss per pointer position, so history isn't flooded with repeats.
 - **O1b.** Does a **partial** session count as using up the step? Recommendation: yes. You did that workout, just shorter.
 
@@ -227,6 +234,8 @@ project(fromDate = today, seqState, sequence, overrides):
 - how `consumedAhead` survives sequence edits and pointer resets.
 
 These are tested together with misses and rollover. The Move/Swap/Clear invariant must hold across **sequences of combined actions**, not only isolated ones.
+
+**Gate status (2026-12-21):** specified in `docs/SCHEDULING_SPEC.md`. Assign/replace: §6.1. Moving a pinned workout: §6.2. Removing an override: §6.7. `consumedAhead` across edits and resets: §2, §7. Combined sequences: §12. The gate closes when the owner approves the spec after independent review. Q-A to Q-G in its §11 are owner questions.
 
 ### 4.7 Mapping existing data
 - Current cycle (Days 1–7) → a 7-step `Sequence`. `SeqState.pointer` is set so that **today** projects the same workout the current app shows today. `lastRolloverDate` = yesterday.
@@ -452,6 +461,8 @@ A rollback means redeploying the v1 build. The risk is workouts logged in v2 bet
 - rollback changes are imported from an **idempotent log**, with an ID per log entry, after that baseline;
 - tests cover several v1.6 launches and repeated roll-forward imports.
 
+**Gate status (2026-12-21):** specified in `docs/ROLLBACK_SPEC.md`. Once-per-rollback transfer keyed by a v2 data digest, plus a never-older guard: §3. Idempotent log with entry IDs: §4–5. Launch, interruption and cycle tests, and the 13-step rehearsal: §8, §10. The gate closes when the owner approves the spec after independent review.
+
 5. Phase 3 acceptance includes a rehearsal on a preview: cut over → log a workout → deploy v1.6 → confirm the weight shows → log a new weight in v1.6 → roll forward → confirm nothing is lost **and the v1.6 weight is the carryover**.
 
 ## 10. Service worker and updates
@@ -572,3 +583,12 @@ Source: `docs/design/DESIGN_CHECKPOINT_2.md`, recorded as L36–L41, O12/O17 and
 
 **Not decided by this checkpoint:** every scheduling algorithm it touches (activation effective date, step mapping after an edit, resets, `consumedAhead`, misses, rest, move/swap/clear/assign/shift and pins) remains the §4.6 Phase 3 gate. The images show outcomes, not rules.
 
+## 17. Phase 3 gates: scheduling and rollback specifications (2026-12-21)
+
+Following the owner + GPT walkthrough (PRODUCT_DECISIONS, "Scheduling and weight controls"), the two Phase 3 gates are written up as their own specs:
+- **`docs/SCHEDULING_SPEC.md`** (§4.6 gate): terms, stored state, the projection, the consumption rule ("a pin consumes the occurrence that was on its own date"), invariants I1–I11, rollover, every action, activation and active-plan editing, archive and delete, worked examples, the 2 → 3 migration, open questions Q-A to Q-G, and acceptance tests S1–S20 plus a seeded combined-sequence generator.
+- **`docs/ROLLBACK_SPEC.md`** (§9.2 gate): storage invariants B1–B4, the v1.6 transfer, logging, roll-forward import, service-worker transitions, failure handling, backups, a 13-step rehearsal, and open questions Q-R1 and Q-R2.
+
+**Schema change needed (schema 3).** Every addition is an optional field, so Phase 2 records stay valid, and the upgrade is checked rather than guessed: it aborts into the safe-mode report if the derived values don't match what Phase 2 wrote. Phase 2's durability protections are unchanged.
+
+**Nothing here is implemented or authorized.** Implementation starts after the owner approves both specs following independent review (IMPLEMENTATION_ROADMAP, Phase 3 slices).

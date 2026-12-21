@@ -46,6 +46,9 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 ## Phase 3: MVP and cutover
 | Item | Ref |
 |---|---|
+| **Phase 3 gates specified, under review (2026-12-21):** `docs/SCHEDULING_SPEC.md` and `docs/ROLLBACK_SPEC.md`; implementation order in IMPLEMENTATION_ROADMAP (slices 3.1–3.11). Not authorized until the owner approves after independent review | §4.6, §9.2, §17 |
+| Owner answers to SCHEDULING_SPEC Q-A–Q-G, Q-H and ROLLBACK_SPEC Q-R1–Q-R2 (each has a recommendation the specs follow) | PRODUCT_DECISIONS open table |
+| Schema 3: the optional fields and the checked 2 → 3 upgrade (slice 3.1) | SCHEDULING_SPEC §2, §10; ROLLBACK_SPEC §6 |
 | `inspectV2` validates the actual meta record (not just that one exists), and a v1 database with no `kv` store is classified as inconsistent, not absent (PR #4 review round 2, non-blocking) | §8 |
 | Full validation of sessions and entries (snapshot slots, entry slot references, set lists), replacing the Phase 2 rule that refuses any in a v2 backup | §3, §8 |
 | ~~**Design checkpoint: Plan, routine editor, History**~~ delivered 2026-12-21 (`docs/design/DESIGN_CHECKPOINT_2.md`) | O21, L36–L41 |
@@ -68,7 +71,7 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 | Schedule tests: Move/Swap/Clear never change other dates' projections (28-day window) | §4.6, L7 |
 | Plan screen per checkpoint 2: active plan + real next step, numbered rotation, saved plans, rotation editor (drag + up/down fallback, replace, add, rest, remove, staged Save), routine picker, activation with starting position | L38, O1–O3, §16 |
 | Move/swap, Shift plan from here | L6–L9, O1–O3 |
-| Missed-day actions (Do today / Shift / Skip) | O2 |
+| Missed-day handling: nothing automatic; Move, Shift and Skip available; the pending workout projects onto the next free day ("Do it today" needs no separate action) | O2, SCHEDULING_SPEC §6.8 |
 | History, Workouts per checkpoint 2: sessions by month, honest statuses, session detail from snapshot, Edit entries (Correct / Add another) | L23, L41, O18 |
 | Library per checkpoint 2: routine list, routine editor (name, color, slots, required, ordered alternatives, staged Save), movement slot editor, exercise picker with Create exercise; exercise list + details (rename, form-check URL with clear, where used, last weight, View history): v1 parity before cutover | R6, L39, L40 |
 | Block Save while a required slot has no available alternative; no duplicate exercise in a slot | L39, §16 |
