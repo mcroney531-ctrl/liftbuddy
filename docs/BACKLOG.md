@@ -17,7 +17,7 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 | Workouts grid still 3 columns on phones; cycle editor 7-column grid cramped | D1 | open, moved to Phase 3 mobile screens |
 | Cycle card day pills (Day 7 seen) partly clipped at mobile width | D1 | open, moved to Phase 3 mobile screens; found in owner testing |
 
-## Phase 2: Foundation
+## Phase 2: Foundation (shipped 2026-12-21, PR #4)
 | Item | Ref |
 |---|---|
 | Module layout, `html` escaping tag, store and router | §2, P7 |

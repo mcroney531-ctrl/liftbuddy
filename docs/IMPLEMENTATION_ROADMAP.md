@@ -104,7 +104,10 @@ A minimal shell is enough: a debug screen listing the migrated data, so migratio
 
 **Parallel track:** the owner + GPT design checkpoint for Plan, the routine editor and History (O21) runs alongside Phase 2 and doesn't block it.
 
-**Status (2026-12-19): authorized by the owner; in progress on PR #4.**
+**Status: shipped and closed (2026-12-21).** PR #4 merged at `8add14f` (merge commit `59d74e7`) after three GPT review rounds and the owner's phone acceptance test, offline included, with a real v1.5 backup imported into the preview.
+- **Production verified after merge:** the deploy at `59d74e7` serves the 5 v1 files byte-identical to main. `/v2/` and every tooling path (`package.json`, `node_modules`, `tests`, `scripts`, `docs`, `_headers`) return 404. The v1 regression suite passes 53/53 against production.
+- **At close:** unit 34/34; browser 28/28 on mobile Chromium and mobile WebKit in CI; v1 regression 53/53.
+- **Next:** integrate Design Checkpoint 2 and resolve the remaining Phase 3 architecture gates (§4.6 scheduling, §9.2 rollback) before Phase 3 implementation.
 - **Where v2 lives until cutover:** `/v2/`. The Netlify build (`scripts/build.mjs`, run from `netlify.toml`) leaves `v2/` out of production builds, so production keeps serving v1 only and v2 can't touch real data on that origin. Deploy previews keep `/v2/`. They're a separate origin, so they're tested with "Import v1 backup".
 - **Slice 1, done:**
   - `db.js`, with typed errors and read-only, never-create access to v1;
