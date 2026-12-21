@@ -90,7 +90,8 @@ Every record has `{ id, updatedAt, deleted }`. `id` never changes and is **alway
 ```
 Exercise   { id, name, formCheckUrl?, archived, ...base }
 Routine    { id, name, colorId, slots: Slot[], archived, ...base }
-Slot       { id, num, label, note, required, exerciseIds: string[], targetSets?, targetReps? }
+Slot       { id, num, label, note, required, exerciseIds: string[],
+             targetSets?, targetReps?, legacyTargets? }                     // legacy v1 values: kept, never shown (O17)
 Sequence   { id, name, steps: (routineId | 'rest')[], ...base }
 SeqState   { id:'active', sequenceId, pointer, consumedAhead: number[],   // progression (R1, §4.6)
              lastRolloverDate, ...base }                                    // pointer = absolute occurrence no.
@@ -101,11 +102,11 @@ ImportedWeight { id, exerciseId, weight, sourceKey, sourceKind: 'weights' | 'las
              origin: 'migration' | 'rollback', observedAt?,                  // observedAt only for 'rollback' (§9.2)
              selectedForCarryover: boolean, importedAt, ...base }            // undated v1 values (R3, O9)
 Session    { id: uuidv5(NS, date+':'+routineId), date, routineId,
-             routineSnapshot: {name, colorId, slots:[{id, num, label, required, exerciseIds, targetSets?, targetReps?}]},
+             routineSnapshot: {name, colorId, slots:[{id, num, label, required, exerciseIds}]},
              finishedAt?, ...base }                                           // snapshot = the workout as started
 Entry      { id: uuidv4 per action (§5.1), sessionId, slotId, exerciseId,
              exerciseName,                                    // name snapshot
-             weight?: number, sets?: [{weight?, reps?}],
+             weight?: number, sets?: [{weight?}],                 // per-set = weights only (O12)
              completedAt,                                     // original completion time; corrections keep it
              correctedFrom?, correctedAt?, ...base }
 SessionDraft { id: date+':'+routineId, date, routineId,               // device-local, never synced (O19)
@@ -121,6 +122,7 @@ Decisions this encodes:
 - **Stable slot identity (L30, O6):** `Slot.id` is a UUID that survives renames, reordering and edits to the alternatives. Movement memory keys on `(routineId, slotId)`. Migration assigns one ID per v1 slot group and never regenerates it.
 - **Several entries per slot are allowed (O18):** a slot is *covered* when it has at least one completed, non-deleted entry. It counts once toward required progress however many entries it has.
 - **Drafts are not history (L32, L33, O19):** what's selected and typed but not yet completed lives in `SessionDraft`, a device-local store excluded from sync and the outbox. It is resumed when the Day screen reopens, it never creates a `Session` or `Entry`, and it never feeds carryover or movement memory. The commit rules and the rules for surviving template changes are in §5.1.
+- **No reps (O12, O17, decided 2026-12-19):** nothing records or shows reps or target sets. v1's sets×reps survive migration on the slot (`targetSets`/`targetReps` from the slot's first exercise, and each alternative's own values in `legacyTargets`) and in v2 backups, but no screen reads them. Session snapshots don't copy them.
 - **`SessionDraft` is in the Phase 2 schema (O19).** It's a store in `liftbuddy-v2`, so it can join the same transaction as `entries` and `sessions`.
 
 IndexedDB layout: one object store per record type. Indexes: `entries.by_exercise`, `entries.by_session`, `sessions.by_date`, `overrides.by_date`. All of the data fits in memory, so the app loads everything at boot and the indexes are only used for targeted reads.
@@ -470,12 +472,12 @@ Bottom nav: **Week · Plan · Library · History**. The gear on the Week header 
 |---|---|
 | **Week** (landing) | 7 compact day cards (L29) showing planned / in-progress / complete / missed states from saved records, with category accents. Swipe or arrows change the week. "Today" is highlighted in cobalt; rest is muted. Tap a day to open Day. Assign/move/swap/clear without opening a routine editor. |
 | **Day** | Answers both core questions (L30–L34). One card per slot, in order, with stable columns: slot label, selected exercise (tap to expand that card's alternatives, each with its own last weight), an always-visible − / value / + stepper with direct entry, the previous weight shown separately, and a right-side circle that saves on tap. A completed card turns navy with a green check, in place. Per-set detail and form check are on-demand secondary details. "Finish workout" is a small secondary action. Move/swap/shift actions live in a day menu. |
-| **Plan** | Edit sequences and the active sequence position (pointer). Skip and push back a day. Lists upcoming overrides. |
-| **Library** | Routines (slots, alternatives, required flags, target sets×reps) and Exercises (name, form-check URL, archive). |
-| **History** | Sessions by date (no charts). Tap to open and correct. Exercise detail lists that exercise's dated entries. |
+| **Plan** | The active plan and its next step (from `SeqState`), the numbered rotation, saved plans, the rotation editor and plan activation (L38, §16). Skip and push back a day. Lists upcoming overrides. |
+| **Library** | Routines (slots, ordered alternatives, required flags, category color) and Exercises (name, form-check URL, where used, read-only last weight; archive in Phase 5). No reps or targets (O17). (L39, L40, §16) |
+| **History** | Workouts: saved sessions by month, read-only from their snapshot, with explicit Edit entries (O18). Exercises: dated weight observations plus imported undated values. No charts. (L41, §16) |
 | **Settings** | Account and sync, backup/import, safe-mode tools, app version. |
 
-Styling: Week and Day follow the approved design guide (L35) and ship with the MVP (O20). The guide's hex values are starting tokens in one `tokens.css`; they are normalized for contrast when built. Plan, the routine editor and History need their own short design checkpoint before Phase 3 builds them (O21). Settings uses the same visual language.
+Styling: Week and Day follow the approved design guide (L35) and ship with the MVP (O20). The guide's hex values are starting tokens in one `tokens.css`; they are normalized for contrast when built. Plan, Library and History follow design checkpoint 2 (`docs/design/DESIGN_CHECKPOINT_2.md`, L36–L41). Settings uses the same visual language.
 
 ## 12. Testing and release verification
 
@@ -542,3 +544,31 @@ The design guide's §7 requirements, mapped to where this architecture handles t
 | D7 | Carryover alternated between date ordering and completion-time ordering | One `recency` rule: performed date, then `completedAt`, then `id`. It covers entries, rollback observations and corrections (which keep their original `completedAt`). Backfills can't override newer workouts. | §6, §6.1 |
 | G4 | Scheduling: the model is sound for isolated actions | Recorded as a **Phase 3 gate**, not solved now | §4.6, ROADMAP Phase 3 |
 | G5 | Rollback: the initial transfer could re-run on every v1.6 boot; the import needs a baseline and idempotency | Recorded as a **Phase 3 gate**, not solved now | §9.2, ROADMAP Phase 3 |
+
+## 16. Design checkpoint 2 (Plan, Library, History): implications (2026-12-21)
+
+Source: `docs/design/DESIGN_CHECKPOINT_2.md`, recorded as L36–L41, O12/O17 and O22, with the owner's 2026-12-21 follow-ups (exercise history in Phase 3, O22 decided). These are requirements on the existing model, not a parallel architecture. **No schema change is needed**, and Phase 2's migration and backups are compatible as shipped.
+
+| Requirement | Handled by | Status |
+|---|---|---|
+| Rotations of any length, with rest steps | `Sequence.steps` has no fixed length; the validator only requires at least one step. Migration creates 7 steps from v1's weekday cycle. | Supported |
+| Several saved plans, one active | `Sequence[]` plus a single `SeqState` naming the active `sequenceId` | Supported |
+| "Next step: X · Step k of N" from real progression | The first occurrence at or after `pointer` not in `consumedAhead`; *k* = that occurrence mod N, plus 1. A Week pin can make the next calendar day differ, so Plan doesn't read the calendar. | Supported; the exact rule after edits and activation is part of the scheduling gate |
+| Activation with a chosen starting position; history and pins kept | Writes a new `SeqState` (sequenceId, pointer). `DayRecord`s and `Override`s are untouched. | **Phase 3 gate:** effective date, what happens to `consumedAhead`, and how today is treated |
+| Rotation edits staged, then Save | The edit is an in-memory draft; Save writes the `Sequence` (and, if needed, the `SeqState` mapping) in one transaction | Supported; **current-step mapping after an edit is a Phase 3 gate** |
+| Routine editor: name, color, slot order, required toggle, ordered alternatives | `Routine.name`, `colorId`, `slots` order, `Slot.required`, `Slot.exerciseIds` order. The first available alternative is the fallback (§6.1). IDs never change. | Supported |
+| Staged routine Save, including exercises created in the picker | One transaction writes the routine and any new `Exercise` records, so Cancel leaves no orphan exercise | Design: verify when built |
+| No unusable required slot | Save is blocked while a required slot has no non-archived alternative | Validation rule to add (Phase 3) |
+| Edits never rewrite history | `Session.routineSnapshot` and `Entry.exerciseName` (§3, L16) | Supported |
+| Exercise picker reuses global IDs; no duplicates in a slot | `Exercise.id` (L14, L15); a slot's `exerciseIds` are unique | Supported; uniqueness checked on Save |
+| Exercise details: last weight with date and provenance | The carryover rule (§6) already ranks dated entries, rollback observations and `ImportedWeight`; details show the winner and where it came from | Supported |
+| Archive: blocks selection, flags affected routines, reversible | `Exercise.archived`; affected routines = those whose slots list the exercise. Snapshots and history still resolve archived exercises. | Supported; **Phase 5** (see roadmap) |
+| History lists saved sessions only, honest status | Derived status (§5) from `Session` + `Entry`; no sessions from `DayRecord` or `ImportedWeight` | Supported |
+| Session detail from its snapshot; several entries per slot | `routineSnapshot`, entries by `sessionId`; a slot counts once (O18) | Supported |
+| Edit entries = Day correction mechanics | §5.1 (Correct vs Add another, original `completedAt`, atomic commit) | Supported |
+| Exercise history across routines, imported values separate | Entries by `exerciseId` (index `by_exercise`), ordered by the recency rule (§6); `ImportedWeight` shown in its own undated section | Supported; **Phase 3** (owner, 2026-12-21) |
+| No reps or targets anywhere; per-set weights only | `Entry.sets` is `[{weight?}]`; legacy slot fields kept but unread (§3) | Decided (O12, O17) |
+| Archive routine (restorable), delete inactive plan (undoable) (v1 parity, R6) | `Routine.archived`; `Sequence.deleted` (soft). Sessions, entries and `DayRecord`s keep resolving them (L16, §4.4). The active plan can't be deleted. | Decided (O22) |
+
+**Not decided by this checkpoint:** every scheduling algorithm it touches (activation effective date, step mapping after an edit, resets, `consumedAhead`, misses, rest, move/swap/clear/assign/shift and pins) remains the §4.6 Phase 3 gate. The images show outcomes, not rules.
+

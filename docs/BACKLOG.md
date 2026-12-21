@@ -17,7 +17,7 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 | Workouts grid still 3 columns on phones; cycle editor 7-column grid cramped | D1 | open, moved to Phase 3 mobile screens |
 | Cycle card day pills (Day 7 seen) partly clipped at mobile width | D1 | open, moved to Phase 3 mobile screens; found in owner testing |
 
-## Phase 2: Foundation
+## Phase 2: Foundation (shipped 2026-12-21, PR #4)
 | Item | Ref |
 |---|---|
 | Module layout, `html` escaping tag, store and router | §2, P7 |
@@ -48,7 +48,7 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 |---|---|
 | `inspectV2` validates the actual meta record (not just that one exists), and a v1 database with no `kv` store is classified as inconsistent, not absent (PR #4 review round 2, non-blocking) | §8 |
 | Full validation of sessions and entries (snapshot slots, entry slot references, set lists), replacing the Phase 2 rule that refuses any in a v2 backup | §3, §8 |
-| **Design checkpoint: Plan, routine editor, History** (before building them) | O21 |
+| ~~**Design checkpoint: Plan, routine editor, History**~~ delivered 2026-12-21 (`docs/design/DESIGN_CHECKPOINT_2.md`) | O21, L36–L41 |
 | `tokens.css` from the guide's proposed tokens, normalized for contrast | L35, O20 |
 | Bottom navigation: Week · Plan · Library · History, gear → Settings | O14 |
 | Week screen: compact day cards, category accents, states from saved records, assign/move/swap/clear without a routine editor | L4, L29, §11 |
@@ -62,14 +62,22 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 | Correct vs Add another exercise on a completed slot | O18 |
 | Form check and per-set detail as on-demand secondary details | L30, L19 |
 | UX-01–UX-15 acceptance suite (synthetic fixtures) | design guide §8 |
-| Optional per-set logging | L19, O5, O12 |
+| Optional per-set logging, **weights only**; no reps or target sets in any screen (legacy values kept in data and backups) | L19, O5, O12, O17 |
 | Auto-complete + small secondary Finish workout + reopen; no second session after auto-complete | L21, L22, L34, §5 |
 | Progression (pointer + `consumedAhead`) + projection + day rollover with frozen DayRecords | §4, §4.6, R1, R4 |
 | Schedule tests: Move/Swap/Clear never change other dates' projections (28-day window) | §4.6, L7 |
-| Plan screen: sequence editor, move/swap, Shift plan from here | L6–L9, O1–O3 |
+| Plan screen per checkpoint 2: active plan + real next step, numbered rotation, saved plans, rotation editor (drag + up/down fallback, replace, add, rest, remove, staged Save), routine picker, activation with starting position | L38, O1–O3, §16 |
+| Move/swap, Shift plan from here | L6–L9, O1–O3 |
 | Missed-day actions (Do today / Shift / Skip) | O2 |
-| History list (read and reopen) | L23 |
-| Routine editor on the new model (slots, alternatives, required) + form-check URL editing: v1 parity before cutover | R6 |
+| History, Workouts per checkpoint 2: sessions by month, honest statuses, session detail from snapshot, Edit entries (Correct / Add another) | L23, L41, O18 |
+| Library per checkpoint 2: routine list, routine editor (name, color, slots, required, ordered alternatives, staged Save), movement slot editor, exercise picker with Create exercise; exercise list + details (rename, form-check URL with clear, where used, last weight, View history): v1 parity before cutover | R6, L39, L40 |
+| Block Save while a required slot has no available alternative; no duplicate exercise in a slot | L39, §16 |
+| Archive routine (restorable) and delete inactive plan (soft delete, undoable); history untouched | R6, O22 |
+| History → Exercises tab and weight log: dated observations across routines, opens the session, imported undated values in their own section; View history link from exercise details (UX-26; pulled into Phase 3 by the owner) | L15, L23, L41 |
+| Routines created in v2 validate without a legacy `v1Id` (the Phase 2 validator requires it; migrated routines keep theirs) (PR #5 review, non-blocking) | §3, R6 |
+| Acceptance tests for archive → restore routine and delete → restore inactive plan, each confirming history and sessions are unchanged (PR #5 review, non-blocking) | O22 |
+| Exercise history shows dated weights from a v1.6 rollback roll-forward (`observedAt`) as dated observations, distinct from undated migration weights (PR #5 review, non-blocking) | L15, L41, §9.2 |
+| UX-16–UX-21, UX-23–UX-28 acceptance (synthetic fixtures) | checkpoint 2 §6 |
 | v1.6 rollback build (reads v2 latest weights into v1 keys; logs `liftbuddy:v16-weightlog`) + roll-forward delta import with `observedAt` | R7, §9.2 |
 | Cutover release and rollback rehearsal | §9.2 |
 
@@ -87,16 +95,15 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 ## Phase 5: Library and history
 | Item | Ref |
 |---|---|
-| Exercise library CRUD with archive | L14, L16 |
+| Exercise library CRUD with archive per checkpoint 2: flag affected routines, no unusable required slot, restore, Show archived (UX-22) | L14, L16, L40 |
 | Full library-driven routine management (archive, reuse across routines); basic editor ships in Phase 3 (R6) | P3, L12, L13 |
-| Exercise detail with dated history | L15, L23 |
 | Map the 32 missing form-check links and 3 unused links | P5 |
 
 ## Phase 6: Visual redesign
 | Item | Ref |
 |---|---|
 | Polish for whatever Phase 3 shipped in a provisional style; brand assets (logo, icons); motion | L27, L35 |
-| Detailed Settings design (Plan, the routine editor and History are designed before Phase 3, O21) | L27 |
+| Detailed Settings design (Plan, Library and History are designed: checkpoint 2) | L27 |
 
 ## Parking lot (not scheduled)
 | Item | Ref |

@@ -5,6 +5,8 @@
 **Status:** Owner-approved direction for Week and Day; implementation not yet authorized by this handoff.
 
 > **Repository note (2026-12-19):** Committed as received from the owner/GPT design checkpoint. Only two changes were made: the reference images were converted from PNG to WebP to keep the public repo small, and this note was added. How the guide maps onto the plan is recorded in PRODUCT_DECISIONS (L28–L35, O6, O14, O18–O21), TECHNICAL_ARCHITECTURE §14, IMPLEMENTATION_ROADMAP Phase 3 and BACKLOG. The "Phase 1.5 status" in §9 is a snapshot from before the merge: Phase 1.5 closed on 2026-12-19 (see IMPLEMENTATION_ROADMAP).
+>
+> **Superseded by design checkpoint 2 (2026-12-21):** the owner removed reps and target sets × reps from every screen (O12, O17). Where this guide shows sets × reps as a context hint on Day cards (§5 and the images), leave it out. Everything else here still governs Week and Day.
 
 ## 1. Read this first
 
