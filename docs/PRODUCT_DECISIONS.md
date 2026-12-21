@@ -100,6 +100,12 @@ Source: `docs/design/DESIGN_CHECKPOINT_2.md`. It completes the screen-design par
   - *2026-12-21:* The checkpoint is delivered: `docs/design/DESIGN_CHECKPOINT_2.md`, recorded as L36–L41. Its screens still can't be built until the Phase 3 gates are closed (IMPLEMENTATION_ROADMAP Phase 3).
 - **O12 and O17 (2026-12-19): decided by the owner (design checkpoint 2). No reps and no target sets × reps anywhere in the UI:** no rep inputs, rep counts, target-sets fields or set/rep labels in Day, the editors, History or Library. Ordinary logging stays one weight and one check. Optional per-set logging records **weights only** (L19), and carryover still uses the last completed working weight (O5). Existing v1 sets×reps are **kept, not shown**: migration stores them on the slot (`targetSets`, `targetReps`, and each alternative's own values in `legacyTargets`), and they survive in v2 backups.
   - This narrows R6 on purpose: v1's sets/reps fields in the routine editor have no v2 equivalent. It's the owner's decision, not a parity gap.
+  - *2026-12-21, owner:* new session snapshots don't copy the legacy sets×reps. Existing data and backups keep them.
+- **O22 (2026-12-21): decided by the owner.** Design checkpoint 2 shows no way to remove a routine or a saved plan, but v1 can delete both, so cutover needs one (R6):
+  - **Archive routine**, at the foot of the routine editor (styled like "Remove movement slot"), first flagging any plan that uses it. **Archived routines can be restored.**
+  - **Delete plan**, for a saved plan that isn't active. It's a soft delete and **can be undone**. The active plan can't be deleted.
+  - Neither one changes workout history: sessions, entries and past days keep resolving the routine (L16, §4.4).
+- **Exercise weight history ships with the cutover (2026-12-21, owner).** Remembering and tracking weights is a core purpose of LiftBuddy, so History's **Exercises tab and weight log** (L41) and the **View history** link in exercise details move from Phase 5 into Phase 3. **Exercise archive stays in Phase 5.**
 
 ## Open: owner decision needed
 
@@ -116,4 +122,3 @@ Each item has a recommendation. Nothing below is settled until the owner answers
 | **O10** | Which cloud backend: Supabase or Firebase? (See TECHNICAL_ARCHITECTURE §7.) | **Supabase**, accepting that the free tier pauses after 7 days of low activity, or $25/mo for Pro. The alternative is Firebase, which doesn't pause but ties the local storage layer to the vendor. | Phase 4 |
 | **O11** | Weight step size and units. Also bodyweight lifts such as Pull-Ups. | lbs, ±5 buttons, tap to type any value. The weight field is optional, so a blank or "BW" entry still counts as completed. | Phase 3 |
 | **O15** | Deploy workflow: keep uploading by hand, or move to git pushes with Netlify deploy previews? | Git-based, with a pull request per phase. Each PR gets a preview URL to test on the phone before merging. | Phase 2 |
-| **O22** | Design checkpoint 2 shows no way to delete a routine or a saved plan, but v1 can delete both (routine and cycle CRUD), so cutover needs one (R6). How? | **Archive routine** at the foot of the routine editor, styled like "Remove movement slot", with the same affected-plan check as exercise archive. **Delete plan** for a saved plan that isn't active (a soft delete; the active plan can't be deleted). Both reversible, neither touches history. | Phase 3 |

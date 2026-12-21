@@ -474,7 +474,7 @@ Bottom nav: **Week · Plan · Library · History**. The gear on the Week header 
 | **Day** | Answers both core questions (L30–L34). One card per slot, in order, with stable columns: slot label, selected exercise (tap to expand that card's alternatives, each with its own last weight), an always-visible − / value / + stepper with direct entry, the previous weight shown separately, and a right-side circle that saves on tap. A completed card turns navy with a green check, in place. Per-set detail and form check are on-demand secondary details. "Finish workout" is a small secondary action. Move/swap/shift actions live in a day menu. |
 | **Plan** | The active plan and its next step (from `SeqState`), the numbered rotation, saved plans, the rotation editor and plan activation (L38, §16). Skip and push back a day. Lists upcoming overrides. |
 | **Library** | Routines (slots, ordered alternatives, required flags, category color) and Exercises (name, form-check URL, where used, read-only last weight; archive in Phase 5). No reps or targets (O17). (L39, L40, §16) |
-| **History** | Workouts: saved sessions by month, read-only from their snapshot, with explicit Edit entries (O18). Exercises: dated weight observations plus imported undated values (Phase 5). No charts. (L41, §16) |
+| **History** | Workouts: saved sessions by month, read-only from their snapshot, with explicit Edit entries (O18). Exercises: dated weight observations plus imported undated values. No charts. (L41, §16) |
 | **Settings** | Account and sync, backup/import, safe-mode tools, app version. |
 
 Styling: Week and Day follow the approved design guide (L35) and ship with the MVP (O20). The guide's hex values are starting tokens in one `tokens.css`; they are normalized for contrast when built. Plan, Library and History follow design checkpoint 2 (`docs/design/DESIGN_CHECKPOINT_2.md`, L36–L41). Settings uses the same visual language.
@@ -547,7 +547,7 @@ The design guide's §7 requirements, mapped to where this architecture handles t
 
 ## 16. Design checkpoint 2 (Plan, Library, History): implications (2026-12-21)
 
-Source: `docs/design/DESIGN_CHECKPOINT_2.md`, recorded as L36–L41, O12/O17 and O22. These are requirements on the existing model, not a parallel architecture. **No schema change is needed**, and Phase 2's migration and backups are compatible as shipped.
+Source: `docs/design/DESIGN_CHECKPOINT_2.md`, recorded as L36–L41, O12/O17 and O22, with the owner's 2026-12-21 follow-ups (exercise history in Phase 3, O22 decided). These are requirements on the existing model, not a parallel architecture. **No schema change is needed**, and Phase 2's migration and backups are compatible as shipped.
 
 | Requirement | Handled by | Status |
 |---|---|---|
@@ -566,9 +566,9 @@ Source: `docs/design/DESIGN_CHECKPOINT_2.md`, recorded as L36–L41, O12/O17 and
 | History lists saved sessions only, honest status | Derived status (§5) from `Session` + `Entry`; no sessions from `DayRecord` or `ImportedWeight` | Supported |
 | Session detail from its snapshot; several entries per slot | `routineSnapshot`, entries by `sessionId`; a slot counts once (O18) | Supported |
 | Edit entries = Day correction mechanics | §5.1 (Correct vs Add another, original `completedAt`, atomic commit) | Supported |
-| Exercise history across routines, imported values separate | Entries by `exerciseId` (index `by_exercise`), ordered by the recency rule (§6); `ImportedWeight` shown in its own undated section | Supported; **Phase 5** (see roadmap) |
+| Exercise history across routines, imported values separate | Entries by `exerciseId` (index `by_exercise`), ordered by the recency rule (§6); `ImportedWeight` shown in its own undated section | Supported; **Phase 3** (owner, 2026-12-21) |
 | No reps or targets anywhere; per-set weights only | `Entry.sets` is `[{weight?}]`; legacy slot fields kept but unread (§3) | Decided (O12, O17) |
-| Deleting a routine or plan (v1 parity, R6) | Soft delete / archive flags already exist on every record | **Open: O22** |
+| Archive routine (restorable), delete inactive plan (undoable) (v1 parity, R6) | `Routine.archived`; `Sequence.deleted` (soft). Sessions, entries and `DayRecord`s keep resolving them (L16, §4.4). The active plan can't be deleted. | Decided (O22) |
 
 **Not decided by this checkpoint:** every scheduling algorithm it touches (activation effective date, step mapping after an edit, resets, `consumedAhead`, misses, rest, move/swap/clear/assign/shift and pins) remains the §4.6 Phase 3 gate. The images show outcomes, not rules.
 

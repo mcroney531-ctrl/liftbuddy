@@ -70,10 +70,11 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 | Move/swap, Shift plan from here | L6–L9, O1–O3 |
 | Missed-day actions (Do today / Shift / Skip) | O2 |
 | History, Workouts per checkpoint 2: sessions by month, honest statuses, session detail from snapshot, Edit entries (Correct / Add another) | L23, L41, O18 |
-| Library per checkpoint 2: routine list, routine editor (name, color, slots, required, ordered alternatives, staged Save), movement slot editor, exercise picker with Create exercise; exercise list + details (rename, form-check URL with clear, where used, last weight): v1 parity before cutover | R6, L39, L40 |
+| Library per checkpoint 2: routine list, routine editor (name, color, slots, required, ordered alternatives, staged Save), movement slot editor, exercise picker with Create exercise; exercise list + details (rename, form-check URL with clear, where used, last weight, View history): v1 parity before cutover | R6, L39, L40 |
 | Block Save while a required slot has no available alternative; no duplicate exercise in a slot | L39, §16 |
-| Routine and plan deletion (archive routine / delete inactive plan, per O22) | R6, O22 |
-| UX-16–UX-21, UX-23–UX-25, UX-27, UX-28 acceptance (synthetic fixtures) | checkpoint 2 §6 |
+| Archive routine (restorable) and delete inactive plan (soft delete, undoable); history untouched | R6, O22 |
+| History → Exercises tab and weight log: dated observations across routines, opens the session, imported undated values in their own section; View history link from exercise details (UX-26; pulled into Phase 3 by the owner) | L15, L23, L41 |
+| UX-16–UX-21, UX-23–UX-28 acceptance (synthetic fixtures) | checkpoint 2 §6 |
 | v1.6 rollback build (reads v2 latest weights into v1 keys; logs `liftbuddy:v16-weightlog`) + roll-forward delta import with `observedAt` | R7, §9.2 |
 | Cutover release and rollback rehearsal | §9.2 |
 
@@ -93,7 +94,6 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 |---|---|
 | Exercise library CRUD with archive per checkpoint 2: flag affected routines, no unusable required slot, restore, Show archived (UX-22) | L14, L16, L40 |
 | Full library-driven routine management (archive, reuse across routines); basic editor ships in Phase 3 (R6) | P3, L12, L13 |
-| History → Exercises tab and weight log per checkpoint 2, imported undated values in their own section; View history link from exercise details (UX-26) | L15, L23, L41 |
 | Map the 32 missing form-check links and 3 unused links | P5 |
 
 ## Phase 6: Visual redesign

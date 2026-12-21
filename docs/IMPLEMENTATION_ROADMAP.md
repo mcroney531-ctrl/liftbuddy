@@ -178,10 +178,11 @@ A minimal shell is enough: a debug screen listing the migrated data, so migratio
 - **Plan, Library and History per design checkpoint 2** (`docs/design/DESIGN_CHECKPOINT_2.md`, L36–L41, architecture §16), limited to what cutover needs:
   - **Plan:** the active plan with its real next step, the numbered rotation, saved plans and + New, the rotation editor (reorder with an accessible fallback, replace, add workout or rest, remove, staged Save) with its picker, and plan activation with a starting position. Plus Skip / Push back a day, move/swap (O1–O3) and day rollover (§4, R1, R4).
   - **Library, routines:** routine list, + New, and the routine editor (name, color, slots, required toggle, ordered alternatives, staged Save), the movement slot editor, and the exercise picker with Create exercise. v1 can do all of this, so cutover can't remove it (R6). The one exception is sets×reps, removed by the owner (O17).
-  - **Library, exercises:** the searchable list and exercise details: rename, form-check URL with an explicit clear, where used, and the read-only last weight. Form-check editing is v1 parity (R6).
-  - **Routine and plan deletion** in the form O22 settles (v1 parity, R6).
+  - **Library, exercises:** the searchable list and exercise details: rename, form-check URL with an explicit clear, where used, the read-only last weight, and View history. Form-check editing is v1 parity (R6).
+  - **Archive routine (restorable) and delete plan (reversible, not the active plan)** (O22, v1 parity R6). History is untouched.
   - **History, Workouts:** sessions by month, session detail from its snapshot, and Edit entries using the Day correction mechanics (O18).
-  - **Not in Phase 3** (moved to Phase 5, and **not shipped as inert controls**): exercise archive, "Show archived", History's Exercises tab and the exercise weight log, and the "View history" link in exercise details.
+  - **History, Exercises:** the searchable exercise list with last weight and date, and the weight log: dated observations across routines, newest first by month, each opening its session, plus imported undated values in their own section. Pulled into Phase 3 by the owner (2026-12-21): tracking weights is a core purpose.
+  - **Not in Phase 3** (Phase 5, and **not shipped as inert controls**): exercise archive and "Show archived".
 - **Rollback readiness (R7):** the v1.6 rollback build, the roll-forward delta import, and a rehearsal.
 - History list (read-only plus reopen).
 - Settings: backup.
@@ -190,7 +191,7 @@ Then the **cutover release**: v2 at `/`, migrating automatically on first launch
 
 **Dependencies.**
 - Phase 2.
-- Answers to O1, O2, O3, O11 and O22. (O5, O6, O12, O14, O17, O18 and O20 are decided.)
+- Answers to O1, O2, O3 and O11. (O5, O6, O12, O14, O17, O18, O20 and O22 are decided.)
 - ~~The O21 design checkpoint for Plan, the routine editor and History.~~ **Delivered 2026-12-21** (design checkpoint 2, L36–L41).
   - The `slot.legacyTargets` question it carried is settled by O17: kept in the data and backups, never displayed.
 - **Phase 3 implementation gates** (architecture §4.6 and §9.2). Specify and test these before building the parts they cover:
@@ -212,7 +213,7 @@ Then the **cutover release**: v2 at `/`, migrating automatically on first launch
 - Every Move, Swap and Clear leaves all non-involved dates' projections unchanged (§4.6).
 - Editing a past session updates carryover correctly.
 - The design guide's acceptance scenarios **UX-01 to UX-15** pass, at 390 px and at 320–430 px for layout. They use synthetic fixtures with the same movement structure.
-- Design checkpoint 2's scenarios in Phase 3 scope pass: **UX-16 to UX-21, UX-23 to UX-25, UX-27 and UX-28.** (UX-22, archive, and UX-26, exercise history, move to Phase 5 with their features.)
+- Design checkpoint 2's scenarios in Phase 3 scope pass: **UX-16 to UX-21 and UX-23 to UX-28.** (UX-22, exercise archive, moves to Phase 5 with that feature.)
 - A failed local save never shows a check (UX-12). Bonus after auto-complete keeps required progress at 100% (UX-10).
 
 **Verification.**
@@ -249,7 +250,7 @@ Then the **cutover release**: v2 at `/`, migrating automatically on first launch
 **Scope.**
 - Exercise library CRUD with archive (never delete when history exists), per design checkpoint 2: archive flags affected routines first, never leaves a required slot without an alternative, and can be restored; "Show archived". (UX-22)
 - Routine editor using slots, required flags and alternatives from the library. Fixes P3 by construction. *(The editor itself ships in Phase 3, R6.)*
-- Exercise detail with dated history: History's Exercises tab and the weight log, per design checkpoint 2, including the separate undated section for imported values and the "View history" link from exercise details. (UX-26)
+- ~~Exercise detail with dated history~~: moved into Phase 3 by the owner (2026-12-21).
 - Form-check URLs: fill in the 32 missing links and the 3 unused ones (P5), if the owner wants them.
 
 **Acceptance.**
