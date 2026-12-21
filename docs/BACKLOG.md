@@ -74,6 +74,9 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 | Block Save while a required slot has no available alternative; no duplicate exercise in a slot | L39, §16 |
 | Archive routine (restorable) and delete inactive plan (soft delete, undoable); history untouched | R6, O22 |
 | History → Exercises tab and weight log: dated observations across routines, opens the session, imported undated values in their own section; View history link from exercise details (UX-26; pulled into Phase 3 by the owner) | L15, L23, L41 |
+| Routines created in v2 validate without a legacy `v1Id` (the Phase 2 validator requires it; migrated routines keep theirs) (PR #5 review, non-blocking) | §3, R6 |
+| Acceptance tests for archive → restore routine and delete → restore inactive plan, each confirming history and sessions are unchanged (PR #5 review, non-blocking) | O22 |
+| Exercise history shows dated weights from a v1.6 rollback roll-forward (`observedAt`) as dated observations, distinct from undated migration weights (PR #5 review, non-blocking) | L15, L41, §9.2 |
 | UX-16–UX-21, UX-23–UX-28 acceptance (synthetic fixtures) | checkpoint 2 §6 |
 | v1.6 rollback build (reads v2 latest weights into v1 keys; logs `liftbuddy:v16-weightlog`) + roll-forward delta import with `observedAt` | R7, §9.2 |
 | Cutover release and rollback rehearsal | §9.2 |
