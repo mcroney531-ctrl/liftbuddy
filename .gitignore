@@ -1,2 +1,4 @@
 tests/probe/out/
 node_modules/
+dist/
+test-output/

@@ -38,7 +38,7 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 | Global error boundary (no blank page) | D9 |
 | Backup export/import + round-trip test | §8, §12 |
 | `sw.js` with stamped version, update prompt, `_headers` | P2, §10 |
-| Manifest: separate `any`/`maskable` icons; `viewport-fit=cover` + safe-area padding | D8, D9 |
+| Manifest: separate `any`/`maskable` icons; `viewport-fit=cover` + safe-area padding (v2 manifest has `any` only; **a maskable icon needs a new asset with a safe zone**) | D8, D9 |
 | `node --test` + Playwright + GitHub Actions CI | §12 |
 | Netlify: build command, deploy previews | O15 |
 | Remove dead code (day-detail modal, calendar-grid CSS, drag handle) as screens are replaced | P6 |
@@ -46,6 +46,8 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 ## Phase 3: MVP and cutover
 | Item | Ref |
 |---|---|
+| `inspectV2` validates the actual meta record (not just that one exists), and a v1 database with no `kv` store is classified as inconsistent, not absent (PR #4 review round 2, non-blocking) | §8 |
+| Full validation of sessions and entries (snapshot slots, entry slot references, set lists), replacing the Phase 2 rule that refuses any in a v2 backup | §3, §8 |
 | **Design checkpoint: Plan, routine editor, History** (before building them) | O21 |
 | `tokens.css` from the guide's proposed tokens, normalized for contrast | L35, O20 |
 | Bottom navigation: Week · Plan · Library · History, gear → Settings | O14 |
