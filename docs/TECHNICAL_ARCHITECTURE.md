@@ -114,6 +114,8 @@ SessionDraft { id: date+':'+routineId, date, routineId,               // device-
 Meta       { schemaVersion, migratedFrom?, lastBackupAt?, syncCursor? }
 ```
 
+**Phase 3 additions (schema 3, proposed, see §17):** plan revisions and pending activation on `SeqState`, which always exists and may have no plan; `Override` consumption with its revision, plus audit and undo fields; `none` as a valid `Sequence` step (Phase 2 already writes it); `Exercise.v1Keys`; certainty and time fields on `ImportedWeight`; optional `Routine.v1Id`; a device-local `device` record in `meta`. Fields: `docs/SCHEDULING_SPEC.md` §2, `docs/ROLLBACK_SPEC.md` §6. Upgrade: SCHEDULING_SPEC §10.
+
 Decisions this encodes:
 - **History survives template edits (L16):** sessions snapshot the routine's name and slots, and entries snapshot the exercise name. Renaming or deleting a routine or exercise doesn't touch history. Archived (not deleted) library items still resolve.
 - **History follows the exercise (L15):** entries reference `exerciseId`, not `routineId:name` as today.
@@ -130,6 +132,8 @@ IndexedDB layout: one object store per record type. Indexes: `entries.by_exercis
 ---
 
 ## 4. Scheduling semantics (revised for R1 and R4)
+
+> **2026-12-21:** The full rules are now in `docs/SCHEDULING_SPEC.md` (proposed, under review). It supersedes §4.1–4.5 and refines §4.6. This section is kept for the reasoning that led there.
 
 The first draft computed every date's workout from calendar distance to an anchor. **GPT (R1) correctly flagged that this contradicts L9.** Under that formula the sequence advances one step per calendar day whether or not you trained, so a missed workout is silently passed over. The revision splits the model into three parts:
 
@@ -178,6 +182,9 @@ project(fromDate = today, seqState, sequence, overrides):
 - The `planned` value on a `DayRecord` is a routine id. Routines are archived, never hard-deleted (L16), so it always resolves. If not, the day shows a "Deleted workout" label.
 
 ### 4.5 Open sub-decisions (add to O1–O3)
+
+*Decided 2026-12-21: O1a = one miss per pending occurrence, later days unplanned; O1b = a partial session uses up its step (PRODUCT_DECISIONS, SCHEDULING_SPEC §5.2).*
+
 - **O1a.** Repeated misses: after Chest is missed Mon–Wed, should Tue and Wed each record "missed Chest", or only Mon, with Tue and Wed shown as unplanned? Recommendation: record only the first miss per pointer position, so history isn't flooded with repeats.
 - **O1b.** Does a **partial** session count as using up the step? Recommendation: yes. You did that workout, just shorter.
 
@@ -227,6 +234,8 @@ project(fromDate = today, seqState, sequence, overrides):
 - how `consumedAhead` survives sequence edits and pointer resets.
 
 These are tested together with misses and rollover. The Move/Swap/Clear invariant must hold across **sequences of combined actions**, not only isolated ones.
+
+**Gate status (2026-12-22):** specified in `docs/SCHEDULING_SPEC.md`, revision 3. Assign/replace: §6.1. Moving a pinned workout: §6.2. Removing an override: §6.7. `consumedAhead` across edits and resets: §2, §7.2. Combined sequences: §12. The gate closes when the owner approves the spec after independent review.
 
 ### 4.7 Mapping existing data
 - Current cycle (Days 1–7) → a 7-step `Sequence`. `SeqState.pointer` is set so that **today** projects the same workout the current app shows today. `lastRolloverDate` = yesterday.
@@ -304,8 +313,10 @@ The check shows only after `oncomplete`. If the transaction aborts, none of the 
 
 ```
 recency(item) = (performedDate, completedAt, id)        compared in that order
+  (ROLLBACK_SPEC §5.4 defines the id used here: an imported completion compares by its journal event's id.)
   Entry:                      performedDate = session.date      completedAt = entry.completedAt
-  ImportedWeight 'rollback':  performedDate = localDate(observedAt)   completedAt = observedAt
+  ImportedWeight 'rollback', exact:      performedDate = observedDate   completedAt = observedAt
+  ImportedWeight 'rollback', uncertain:  no performedDate; never outranks a dated item by itself (ROLLBACK_SPEC §5.3)
   ImportedWeight 'migration': no performedDate: below every dated item (fallback only)
 
 lastWeight(exerciseId) = the numeric weight of the max-recency item for that exercise
@@ -437,6 +448,8 @@ Preview deploys and production have different origins, so their IndexedDB storag
 
 ### 9.2 Rollback after cutover (R7)
 
+> **2026-12-22:** `docs/ROLLBACK_SPEC.md` (proposed) replaces the mechanics in rules 2, 4 and 5 below, which are kept for the reasoning. In short: one `liftbuddy:v16-journal` instead of `v16-weightlog`, only completed weights become observations, and a change with no known time is marked uncertain instead of being dated at roll-forward.
+
 A rollback means redeploying the v1 build. The risk is workouts logged in v2 between cutover and rollback, which v1 can't see.
 
 **Rules that make rollback safe:**
@@ -451,6 +464,8 @@ A rollback means redeploying the v1 build. The risk is workouts logged in v2 bet
 - the v2 → v1 weight transfer runs **once per rollback**, recorded against a per-rollback baseline, and never again on later v1.6 boots, where it could overwrite weights entered during the rollback;
 - rollback changes are imported from an **idempotent log**, with an ID per log entry, after that baseline;
 - tests cover several v1.6 launches and repeated roll-forward imports.
+
+**Gate status (2026-12-22):** specified in `docs/ROLLBACK_SPEC.md`, revision 3. Write fence: §2. Once-per-rollback transfer with its own identity and in-transaction guards: §3–4. Idempotent journal import and uncertain changes: §5. Failures, rehearsal and tests: §8, §10, §12. The gate closes when the owner approves the spec after independent review.
 
 5. Phase 3 acceptance includes a rehearsal on a preview: cut over → log a workout → deploy v1.6 → confirm the weight shows → log a new weight in v1.6 → roll forward → confirm nothing is lost **and the v1.6 weight is the carryover**.
 
@@ -572,3 +587,15 @@ Source: `docs/design/DESIGN_CHECKPOINT_2.md`, recorded as L36–L41, O12/O17 and
 
 **Not decided by this checkpoint:** every scheduling algorithm it touches (activation effective date, step mapping after an edit, resets, `consumedAhead`, misses, rest, move/swap/clear/assign/shift and pins) remains the §4.6 Phase 3 gate. The images show outcomes, not rules.
 
+## 17. Phase 3 gates: scheduling and rollback specifications (2026-12-21, revised 2026-12-22)
+
+Following the owner + GPT walkthrough (PRODUCT_DECISIONS), the two Phase 3 gates have their own specs. Revision 2 answers GPT's PR #6 review at `e1a1891`, and revision 3 its focused review at `04ddb78`.
+
+- **`docs/SCHEDULING_SPEC.md`** (§4.6 gate). Main ideas: a pin consumes the occurrence on its own date; occurrences belong to a plan **revision**, so old pins can't affect a renumbered plan; projection and rollover apply a pending activation at the same date boundary; stale previews can't commit; each operation has its own list of invariants.
+- **`docs/ROLLBACK_SPEC.md`** (§9.2 gate). Main ideas: a **write fence** (the origin says which build is active, Web Locks prove no other build is writing); separate identities for a v2 era, a rollback event and a data snapshot; an ordered journal; serialized imports; one comparison order for all weights; only completed weights become dated observations; a weight with an unknown date never silently beats a dated one.
+
+**Schema 3.** The upgrade validates everything first, then commits in one IndexedDB `versionchange` transaction (`liftbuddy-v2` goes to version 2; `liftbuddy-db` stays at 1). Data Phase 2 legitimately produces is accepted: no `SeqState`, `none` steps, and unmatched weights with `exerciseId: null`. Only a contradiction stops it, with nothing written. Phase 2's durability protections are unchanged.
+
+**New platform requirement:** Web Locks (Chrome 69+, Safari 15.4+). Without it, the app is read-only. Two additions at cutover: a small `liftbuddy-control` database and a `/lb-release.json` file in each deploy (ROLLBACK_SPEC §2.1).
+
+**Nothing here is implemented or authorized.**

@@ -107,18 +107,38 @@ Source: `docs/design/DESIGN_CHECKPOINT_2.md`. It completes the screen-design par
   - Neither one changes workout history: sessions, entries and past days keep resolving the routine (L16, §4.4).
 - **Exercise weight history ships with the cutover (2026-12-21, owner).** Remembering and tracking weights is a core purpose of LiftBuddy, so History's **Exercises tab and weight log** (L41) and the **View history** link in exercise details move from Phase 5 into Phase 3. **Exercise archive stays in Phase 5.**
 
+### Scheduling and weight controls (owner + GPT walkthrough, 2026-12-21)
+Rules: `docs/SCHEDULING_SPEC.md` (the §4.6 gate). These answers replace the O1, O1a, O1b, O2, O3 and O11 recommendations that were in the open table.
+- **O1, Rest (decided).** Rest is an **explicit, optional step** in a rotation. A planned Rest day advances automatically when its date passes. An unplanned day off isn't the same as a scheduled Rest.
+- **O1, progression (decided).** Missing a workout **doesn't advance** the rotation. The pending workout stays up next until it's done or explicitly skipped.
+- **O1a (decided).** **One missed day per pending rotation occurrence.** Later unattended days show as unplanned. They don't pile up duplicate missed workouts.
+- **O1b (decided).** A session with **at least one completed, saved exercise** uses up its rotation step. History keeps its real partial status.
+- **O2 (decided).** Missed workouts are **left alone by default**. No mandatory prompts, automatic rescheduling or skipping. The owner adjusts the schedule by hand when they want to. Move, Shift and Skip stay available.
+- **O3 (decided).** Shifting the plan moves **rotation-generated dates only**. Manual assignments stay pinned.
+- **O11 (decided).** **Pounds, ±5 lb steps, direct numeric entry including decimals.** Weight is optional for bodyweight movements. **A blank weight never replaces the last numeric working weight.**
+- **Plan activation (decided).** Choose a **starting step** and an **effective date (today or tomorrow)**. The default is today if no workout has been started today, otherwise tomorrow. Existing sessions, history and manual date assignments are kept.
+- **Editing the active plan (decided).** The **next pending step keeps its identity** through reordering. If that step is removed or replaced, its successor or replacement is next, and the outcome is **previewed before Save**. It never silently resets to Step 1.
+
+### Scheduling, weight and rollback details (recommended in GPT's PR #6 review, relayed by the owner 2026-12-22)
+The specs follow these answers. **They become final when the owner approves the specs.**
+- **Q-A.** Replacing a planned workout **uses up its rotation step**, and the confirmation says so clearly. Move is how to keep it.
+- **Q-B.** Skip leaves the date **empty**. Later dates don't shift.
+- **Q-C.** A manually moved workout that's missed is marked missed and **doesn't hold the rotation**. It can be moved again.
+- **Q-D.** Activating a plan keeps pinned dates, and the new rotation **flows around them**.
+- **Q-E.** Logging a missed workout afterwards **doesn't change the schedule**.
+- **Q-F.** The pending workout shows a passive, unobtrusive missed-day label.
+- **Q-G.** Archived routines **keep their existing assignments**, flagged as archived.
+- **Q-H.** New weight input is limited to **0–2,000 lb with up to two decimals**. − / + on a blank field starts from the previous weight, or 0 if there is none. **Imported values outside those limits are kept as they are**, shown, and still count. The limits apply only when the owner enters a new value.
+- **Q-R1.** During a rollback, v1.6 shows only v1-era routines and exercises.
+- **Q-R2.** During a rollback, **only completed exercise weights** become dated carryover observations. Typed, unchecked values are kept raw for recovery and never count (L17).
+- **Q-R3.** After a rollback, a dated weight **stays** when it conflicts with one whose date can't be known. The owner can choose the other one in exercise details. **No forced prompt**, and the choice never appears as a workout date.
+- **O7.** No adding an exercise that isn't in the routine during a workout in the first release. Choosing between a slot's existing alternatives stays supported.
+
 ## Open: owner decision needed
 
 Each item has a recommendation. Nothing below is settled until the owner answers. Owner-approved decisions live only in the sections above, never in this table.
 
 | ID | Question | Recommendation | Blocks |
 |---|---|---|---|
-| **O1a** | After the same workout is missed several days in a row, record a miss on every day or only the first? | Only the first; later days show as unplanned (TECHNICAL_ARCHITECTURE §4.5). | Phase 3 |
-| **O1b** | Does a partial session use up the sequence step? | Yes. | Phase 3 |
-| **O1** | Is the sequence **one step per calendar day**, with Rest as a step? Or **workouts only**, placed on a training-day pattern such as Mon–Fri? | One step per day, Rest included. Existing 7-day cycles migrate one-to-one, and the model is easiest to predict. | Phase 3 |
-| **O2** | When a planned workout is missed, what does the app offer? | It stays on its date marked **missed**. Tapping it offers three actions: **Do it today** (move), **Shift plan from here** (L8) and **Skip**. No automatic action. | Phase 3 |
-| **O3** | Does "Shift plan from here" also move manually placed workouts? | No. Manual moves stay pinned to their dates. Only sequence-generated days shift. | Phase 3 |
-| **O7** | Can you add an exercise that isn't in the routine during a session? | Not in the first build. Add it to the backlog. | Phase 3 |
 | **O10** | Which cloud backend: Supabase or Firebase? (See TECHNICAL_ARCHITECTURE §7.) | **Supabase**, accepting that the free tier pauses after 7 days of low activity, or $25/mo for Pro. The alternative is Firebase, which doesn't pause but ties the local storage layer to the vendor. | Phase 4 |
-| **O11** | Weight step size and units. Also bodyweight lifts such as Pull-Ups. | lbs, ±5 buttons, tap to type any value. The weight field is optional, so a blank or "BW" entry still counts as completed. | Phase 3 |
 | **O15** | Deploy workflow: keep uploading by hand, or move to git pushes with Netlify deploy previews? | Git-based, with a pull request per phase. Each PR gets a preview URL to test on the phone before merging. | Phase 2 |
