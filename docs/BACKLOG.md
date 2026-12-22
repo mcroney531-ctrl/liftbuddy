@@ -46,10 +46,11 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 ## Phase 3: MVP and cutover
 | Item | Ref |
 |---|---|
-| **Phase 3 gates specified, revision 2 under review (2026-12-22):** `docs/SCHEDULING_SPEC.md` and `docs/ROLLBACK_SPEC.md`; implementation order in IMPLEMENTATION_ROADMAP (slices 3.1–3.11). Not authorized until the owner approves after independent review | §4.6, §9.2, §17 |
-| Owner approval of both specs (makes Q-A–Q-H, Q-R1, Q-R2 and O7 final) and an answer to Q-R3 | PRODUCT_DECISIONS |
+| **Phase 3 gates specified, revision 3 under review (2026-12-22):** `docs/SCHEDULING_SPEC.md` and `docs/ROLLBACK_SPEC.md`; implementation order in IMPLEMENTATION_ROADMAP (slices 3.1–3.11). Not authorized until the owner approves after independent review | §4.6, §9.2, §17 |
+| Owner approval of both specs (makes Q-A–Q-H, Q-R1–Q-R3 and O7 final) | PRODUCT_DECISIONS |
 | Schema 3 and its preflighted, atomic upgrade, accepting no `SeqState`, `none` steps and unmatched weights (slice 3.1; PR #6 review S3, S4) | SCHEDULING_SPEC §2, §10; ROLLBACK_SPEC §6 |
-| Write fence between build families: Web Locks, pending saves flushed, v1.5 census at cutover (slices 3.1, 3.10; PR #6 review R1) | ROLLBACK_SPEC §2 |
+| Write fence between builds: active build confirmed by the origin, Web Locks, pending saves flushed, v1.5 census at cutover (slices 3.1, 3.10; PR #6 review R1) | ROLLBACK_SPEC §2 |
+| Cutover checklist: the owner closes every LiftBuddy window first; the v1.5 limitation is stated (slice 3.11) | ROLLBACK_SPEC §2.3 |
 | Named regressions RS1–RS4 and RR1–RR4, before the randomized generator (PR #6 review) | SCHEDULING_SPEC §12, ROLLBACK_SPEC §12 |
 | Stale schedule previews can't commit; the Replace confirmation says the step is used up (PR #6 review S3, Q-A) | SCHEDULING_SPEC §6.0, §6.1 |
 | Review of "date unknown" weights in exercise details (Q-R3) | ROLLBACK_SPEC §5.3 |

@@ -131,6 +131,7 @@ The specs follow these answers. **They become final when the owner approves the 
 - **Q-H.** New weight input is limited to **0–2,000 lb with up to two decimals**. − / + on a blank field starts from the previous weight, or 0 if there is none. **Imported values outside those limits are kept as they are**, shown, and still count. The limits apply only when the owner enters a new value.
 - **Q-R1.** During a rollback, v1.6 shows only v1-era routines and exercises.
 - **Q-R2.** During a rollback, **only completed exercise weights** become dated carryover observations. Typed, unchecked values are kept raw for recovery and never count (L17).
+- **Q-R3.** After a rollback, a dated weight **stays** when it conflicts with one whose date can't be known. The owner can choose the other one in exercise details. **No forced prompt**, and the choice never appears as a workout date.
 - **O7.** No adding an exercise that isn't in the routine during a workout in the first release. Choosing between a slot's existing alternatives stays supported.
 
 ## Open: owner decision needed
@@ -139,6 +140,5 @@ Each item has a recommendation. Nothing below is settled until the owner answers
 
 | ID | Question | Recommendation | Blocks |
 |---|---|---|---|
-| **Q-R3** | After a rollback, a weight whose date can't be known conflicts with a dated one. Which counts? | The dated one stays. The other is shown as "date unknown", and the owner can choose it. Expected only if an old v1.5 tab was left open or v1.5 was deployed by mistake. | Phase 3 (ROLLBACK_SPEC §5.3) |
 | **O10** | Which cloud backend: Supabase or Firebase? (See TECHNICAL_ARCHITECTURE §7.) | **Supabase**, accepting that the free tier pauses after 7 days of low activity, or $25/mo for Pro. The alternative is Firebase, which doesn't pause but ties the local storage layer to the vendor. | Phase 4 |
 | **O15** | Deploy workflow: keep uploading by hand, or move to git pushes with Netlify deploy previews? | Git-based, with a pull request per phase. Each PR gets a preview URL to test on the phone before merging. | Phase 2 |

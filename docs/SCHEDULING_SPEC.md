@@ -1,6 +1,6 @@
 # LiftBuddy: Scheduling specification (Phase 3 gate, TECHNICAL_ARCHITECTURE §4.6)
 
-Status: **proposed, revision 2 (2026-12-22), for focused review.** It answers findings S1–S4 of the PR #6 review (§13). The gate closes when the owner approves the spec. Implementation is not authorized.
+Status: **proposed, revision 3 (2026-12-22), for focused review.** It answers findings S1–S4 of the PR #6 review and the Undo follow-up (§13). The gate closes when the owner approves the spec. Implementation is not authorized.
 
 It implements the owner's decisions of 2026-12-21 (O1, O1a, O1b, O2, O3, plan activation, active-plan editing) with L6–L10, L29, L38, R1 and R4, and follows the Q-A to Q-G answers in §11. It replaces architecture §4.1–4.5 and refines §4.6.
 
@@ -43,8 +43,9 @@ Override  { id, date, value,
             consumes: { rev, n } | null,            // new: live consumption, remapped by plan edits
             pinnedOver: { rev, n } | null,          // new: audit only, written once, never remapped
             kind: 'assign' | 'move' | 'swap' | 'clear' | 'skip' | 'shift' | 'migrated',   // new
-            actionId: uuid | null,                  // new: shared by the pins of one action
-            prior: { value, kind, actionId } | null, // new: what this pin replaced, for Undo
+            actionId: uuid | null,                  // new: shared by the pins of one action; null = can't be undone
+            actionSize: 1 | 2,                      // new: how many pins that action made
+            prior: { value, kind } | null,          // new: what this pin replaced, for one level of Undo
             deleted, ... }
 DayRecord { id, date, planned, source: 'sequence' | 'manual' | 'none',   // 'none' is new: no active plan
             outcome,
@@ -192,9 +193,10 @@ Pin D′, the first unpinned date ≥ D, = `rest`, kind `shift`, consuming nothi
 ### 6.7 Undo and Revert to plan
 These are different, and the screen names them differently.
 
-- **Undo** reverses one whole action, on all its dates. A pin with `prior` gets that value, kind and `actionId` back. A pin without one is deleted, which releases its occurrence.
-  - It's offered only while **every** pin of that `actionId` is still live, unchanged and on a date ≥ the schedule day.
-  - Re-pinning a date gives it a new `actionId`. So if one side of a Move or Swap was later changed, or has passed, the group is broken and Undo isn't offered.
+- **Undo** reverses one whole action, on all its dates, and goes **one level** back. A pin with `prior` gets that value and kind back, with `actionId` and `prior` null. A pin without one is deleted, which releases its occurrence.
+  - It's offered only while the action is complete: the number of live pins with that `actionId` equals `actionSize`, and all of them are on dates ≥ the schedule day.
+  - Re-pinning a date gives it a new `actionId`, and reverting deletes the pin. Either one breaks the group for good, so Undo isn't offered for the half that's left.
+  - **A restored pin can't be undone further.** It doesn't get its old `actionId` back, so undoing a later change can never revive an earlier action. "Revert to plan" still works on it.
 - **Revert to plan** deletes the pin on one date, which rejoins the rotation. It's always available on a pinned date ≥ the schedule day. If the pin came from a Move or Swap, the preview says the other date is not changed.
 - Both are computed first. If any other date would change, for example because a miss moved the rotation in the meantime, the 14-day preview is shown before saving.
 
@@ -263,7 +265,7 @@ Plan **PPRL** = [Push, Pull, Rest, Legs], active on Mon 2027-01-04, pointer 0, r
 | **E5** Shift from Tue | Push·0 | Rest* | Pull·1 | Rest·2 | Legs·3 | Push·4 | Pull·5 |
 | **E6** E3, then Push done Mon and Pull missed Tue | done | missed | Pull·1 | Pull* | Rest·2 | Legs* | Push·4 |
 
-E4's undo brings back the cleared Friday. It doesn't also undo the Clear.
+E4's undo brings back the cleared Friday. It doesn't also undo the Clear, and no further Undo is offered for Friday.
 
 **E1. Misses (O1, O1a).** Push is done Monday, then nothing until Friday. Tue `missed`, Wed and Thu `none`. Friday shows Pull·1.
 
@@ -354,6 +356,7 @@ GPT recommended these in the PR #6 review, and the owner relayed them on 2026-12
 | **RS3d** | Pending activation whose plan is edited, renamed or deleted (refused), and where it's the active plan restarted at another step |
 | **RS3e** | Move or Swap, then one side is reassigned, cleared, reverted or passes: Undo not offered; Revert affects one date (E10) |
 | **RS3f** | Undo of a Move onto a cleared date restores the Clear (E4) |
+| **RS3h** | One level of Undo: Clear → Move → Undo → another Undo is refused and changes nothing; Revert to plan still works. Move, reassign one side, undo that: the Move's own Undo stays unavailable |
 | **RS3g** | A stale preview: a second tab's action, a rollover, or midnight between preview and commit. Nothing is written and the preview is rebuilt |
 | **RS4a** | Upgrade with no `SeqState`, with and without pins |
 | **RS4b** | Upgrade with pins and a `SeqState`: consumption equals Phase 2's; the 28-day view is unchanged |
@@ -365,7 +368,7 @@ GPT recommended these in the PR #6 review, and the owner relayed them on 2026-12
 - **S15–S18, plans:** activation today and tomorrow and the default rule; reorder, replace, insert and remove, including the pending row; preview equals result; archive/restore; delete/restore.
 - **S19–S20, compatibility:** the 2 → 3 upgrade on every Phase 2 fixture; a schema-2 backup restored into schema 3; schema-3 round trip.
 
-**Generator.** 1,000 seeded scenarios of 5–40 operations, including edits of active and pending plans, plans with `none` steps, and rollovers of 1–10 days. Each step asserts only the invariants its operation is marked for. A failing seed becomes a named case. **Mutation check:** removing the revision check, today's settle step, open-step progression, `prior` restoration or the edit anchor must each make a test fail.
+**Generator.** 1,000 seeded scenarios of 5–40 operations, including edits of active and pending plans, plans with `none` steps, and rollovers of 1–10 days. Each step asserts only the invariants its operation is marked for. A failing seed becomes a named case. **Mutation check:** removing the revision check, today's settle step, open-step progression, `prior` restoration, the `actionSize` check or the edit anchor must each make a test fail.
 
 **E2E** (Chromium and WebKit): miss, then Week; Move and reload; Shift preview and confirm; edit preview equals the saved result; a Wednesday activation across a mocked midnight; a stale preview from a second tab.
 
@@ -375,6 +378,6 @@ GPT recommended these in the PR #6 review, and the owner relayed them on 2026-12
 |---|---|
 | **S1** Activation a day late | The boundary is applied in projection, before each rolled-over day, and at today (§3.1, §5.1); RS1a–e |
 | **S2** Historical pins consuming after renumbering | Revision namespace; only live consumption is remapped; audit identity kept apart (§2, §7.2); RS2a–c |
-| **S3** Underspecified states | `none` steps (§5.2), no active plan (§7.5), later dates (§3.1), pending plan edited or deleted (§7.2, §7.4), partial undo (§6.7), stale previews (§6.0); RS3a–g |
+| **S3** Underspecified states | `none` steps (§5.2), no active plan (§7.5), later dates (§3.1), pending plan edited or deleted (§7.2, §7.4), one-level Undo with a completeness check (§6.7), stale previews (§6.0); RS3a–h |
 | **S4** Upgrade refusing valid data | No `SeqState` handled; preflight, then one atomic commit (§10); unmatched weights in ROLLBACK_SPEC §6; RS4a–c |
 | Invariants asserted universally | Per-operation matrix (§4) |

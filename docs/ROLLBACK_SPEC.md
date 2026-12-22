@@ -1,6 +1,6 @@
 # LiftBuddy: Cutover, rollback and roll-forward specification (Phase 3 gate, TECHNICAL_ARCHITECTURE §9.2)
 
-Status: **proposed, revision 2 (2026-12-22), for focused review.** It answers findings R1–R4 and the weight part of S4 of the PR #6 review (§13). The gate closes when the owner approves the spec. Implementation is not authorized.
+Status: **proposed, revision 3 (2026-12-22), for focused review.** It answers findings R1–R4 and the weight part of S4 of the PR #6 review, and the follow-ups on R1 and R3 (§13). The gate closes when the owner approves the spec. Implementation is not authorized.
 
 It covers the period between cutover (v2 at `/`) and Phase 4 sync, on one device. All test data is synthetic (O16).
 
@@ -18,32 +18,61 @@ It covers the period between cutover (v2 at `/`) and Phase 4 sync, on one device
 - **B2.** v1.6 never writes, creates, deletes or version-bumps `liftbuddy-v2`. It opens it without a version, aborts in `onupgradeneeded` if it doesn't exist, and closes it after reading.
 - **B3.** No build deletes the other's database.
 - **B4.** Phase 2's protections stay: safe mode on read failures, recovery copies, validation before commit, single-transaction commits, `clearIfMatches`.
-- **B5.** **Only one build family writes at a time** (§2). A deploy doesn't guarantee that, so the builds enforce it.
+- **B5.** **Only one build writes at a time, and only the build that's meant to be active** (§2). A deploy guarantees neither, so the builds enforce both.
+- **B6.** A third small database, `liftbuddy-control`, holds one record saying which build is active. v2 and v1.6 may both write it, and it never holds workout data, so B1 and B2 stay intact. It isn't part of backups.
 
 ## 2. The write fence
 
-Deploying a new build doesn't stop tabs that already run the old one. A reload notice doesn't either. And because of B1 and B2, neither build can leave a "stop" marker in the other's database. So the fence uses **Web Locks**, which every tab on the origin shares and which the browser releases when a tab closes or crashes.
+Deploying a new build doesn't stop tabs that already run the old one, and a reload notice doesn't either. Two separate things are needed:
+- **Authority:** which build is meant to be active. An obsolete tab must not get back in, even when nothing else is open.
+- **Mutual exclusion:** proof that no other build can still write. This uses **Web Locks**, which every tab on the origin shares and which the browser releases when a tab closes or crashes.
 
-### 2.1 Families and locks
-- Two families: `v1` (v1.6) and `v2`. Each tab that may write holds its family's lock, `lb-writers-v1` or `lb-writers-v2`, in **shared** mode for as long as it can write. Several tabs of one family can coexist.
-- **Becoming a writer:**
-  1. Take `lb-gate` exclusively, so two families can't enter at once.
-  2. Request the **other** family's lock exclusively with `ifAvailable`. Getting it proves no tab of that family can write.
-  3. While holding it, take the own family's lock (shared). Then release the other lock and the gate.
-- **If step 2 fails,** the tab isn't a writer. It writes nothing, not even a transfer, an import or a rollover. It shows "LiftBuddy is still open in another tab or window. Close it to continue", asks the other tabs to finish (§2.2), and continues by itself once the lock is free.
+### 2.1 Authority and locks
+
+**The records**
+- Every build has a `buildId` and a family (`v1` for v1.6, `v2`). Each deploy serves `/lb-release.json` with its own `{ buildId, family }`. It's `no-store`, and no service worker caches or answers it.
+- `liftbuddy-control` holds `authority = { epoch, buildId, family, at }`. `epoch` goes up by 1 at each transition.
+- A tab that can write holds the lock `lb-writers:<epoch>`, shared. So several tabs of the active build can write together, and no other build can.
+
+**Becoming a writer**
+1. Read `authority`, **then** ask the origin for `/lb-release.json`. No answer within 3 seconds counts as offline. Screens show in the meantime; only saving waits.
+2. Decide:
+
+   | Situation | Result |
+   |---|---|
+   | The origin serves **this** build, and it isn't the active one | **Transition** (step 3) |
+   | This build is active, and the tab is offline or the origin serves the same family | Continue to step 4. A normal v2 update waiting for "Update ready" doesn't lock the owner out |
+   | Anything else: another build is active, or the origin now serves the other family | **Obsolete.** Read-only, with "LiftBuddy was updated. Reload." |
+
+3. Take `lb-gate` exclusively. If `authority.epoch` isn't the one read in step 1, start again. For a transition, write this build as the authority with `epoch + 1`.
+4. Still inside the gate (taken now if step 3 didn't), check again that the epoch is unchanged and that this build is the authority. Then list held locks with `navigator.locks.query()`. **If any `lb-writers:` lock from another epoch is held, wait** (below). Otherwise take `lb-writers:<epoch>`, set the writer flag and release the gate.
+
+- **Only the origin can authorize a change.** Being the last tab open, being cached, or asking doesn't. A deploy is the intentional step.
+- **While waiting,** the tab writes nothing: no transfer, import or rollover. It shows "LiftBuddy is still open in another tab or window. Close it to continue", asks other tabs to finish (§2.2), and starts again at step 1 when that lock is free.
 - **Every write function checks the writer flag** when it opens its transaction. Not a writer means refused, visibly.
-- **Web Locks missing or failing:** the tab doesn't become a writer. It says so and offers the backup download. It never writes unfenced.
+- **First use:** there's no `authority` yet, so the first v2 launch must be online to migrate.
+- **Web Locks, the control database or `/lb-release.json` missing or broken:** without the first two, no tab becomes a writer. It says so and offers the backup download. A missing release file counts as offline.
+
+**Obsolete builds**
+
+| Case | What happens |
+|---|---|
+| A v2 tab from before a rollback asks again after v1.6's tab closed | v1.6 is still the authority: read-only |
+| A cached v2 build opens **offline** after v1.6 became active | Same |
+| A cached v2 build opens offline after a rollback was deployed, but before this device saw it | It's still the authority and works. The change happens once the device is online |
+| An older v2 build after a newer one became active | Read-only. Same family isn't enough |
+| A tab restored from the back/forward cache | It gave up its lock when it was cached (§2.2). It starts at step 1 and reloads its data |
+| An obsolete tab asks the active one to finish | Ignored (§2.2) |
 
 ### 2.2 Finishing pending work (quiescing)
-A tab quiesces when it's asked over the `lb-handoff` BroadcastChannel, when a worker of the other family takes control, or when it goes into the back/forward cache:
+A request arrives over the `lb-handoff` BroadcastChannel. The tab doesn't trust the request itself: it reads `authority` and quiesces **only if the epoch is newer than the one it holds**. It makes the same check when a new service worker takes control and when it becomes visible. It always quiesces when it goes into the back/forward cache. Then:
 1. Stop accepting input.
 2. Save pending work. **v1.6** cancels its 600 ms weight timer and saves at once. **v2** saves its `SessionDraft`.
 3. Clear the writer flag, wait for open transactions to finish, then release the lock.
 4. Show "LiftBuddy was updated. Reload."
 
-- **The lock is the proof, not the message.** A frozen tab, or one that ignores the message, keeps its lock, and the other family waits.
+- **The lock is the proof, not the message.** A frozen tab, or one that ignores the message, keeps its lock, and the new build waits.
 - If step 2 fails, the tab keeps its lock and shows the save error. Closing the tab releases the lock and loses only that unsaved value.
-- A tab restored from the back/forward cache isn't a writer. It enters again (§2.1) and reloads its data first.
 - v1.6 also saves pending weights on `pagehide` and `visibilitychange`. v1.5 doesn't.
 
 ### 2.3 Old v1.5 tabs at cutover
@@ -52,7 +81,13 @@ v1.5 has no lock and can't be changed after it's open. v2 therefore takes a **ce
 - **While an old tab is found, migration can't be committed.** The screen asks the owner to close it and checks again.
 - The census runs before the preview and again at Commit. Commit also re-reads v1 and compares it with what was previewed. Any difference rebuilds the preview.
 - If the worker can't start, the owner must confirm that no other LiftBuddy tab is open. The meta record notes that the census was skipped.
-- **Leftover risk:** a v1.5 page restored from the back/forward cache after the census can still write. v2 can't prevent that, so it **detects** it (§5.2). Nothing is lost, and such a value never silently wins.
+
+**What this can't protect.** The census lowers the risk but doesn't remove it. v1.5 knows nothing about the fence, so a v1.5 page the census missed (for example, one restored from the back/forward cache, or when the census was skipped) can still write at any time.
+- v1.5 saves its **whole** weight map from memory. A late save can overwrite newer values with old ones, in the v1 data.
+- v2 notices only the state it finds at its next boot (§5.2). **Values that were written and overwritten in between are gone.** v2 can't recover or even list them.
+- What does survive: everything in `liftbuddy-v2`, the v1 snapshot from migration, the last baseline, the whole v1.6 journal, and the v1 values found at each boot. All of these are kept. A value found this way is marked uncertain and never silently wins.
+
+**Required of the owner before cutover:** close every LiftBuddy window, including the installed app and tabs in the browser's recent list, then open v2 once. The cutover checklist and the migration screen both say so.
 
 ## 3. Identities
 
@@ -62,7 +97,7 @@ Three separate things, each with its own identity:
 |---|---|---|
 | **`eraId`** | One continuous period of v2 use. A random UUID. | v2 `meta` store, key `device` |
 | **`rollbackId`** | One rollback event. A random UUID, bound to the `eraId` it left. | v1 journal, `transfer` event |
-| **`snapshotDigest`** | The exact content the transfer was computed from. SHA-256 of canonical JSON of **every field carryover reads**: entries (id, session, exercise, weight, sets, completedAt, deleted), sessions (id, date, deleted), imported weights (all weight, provenance and time fields), exercises (id, `v1Keys`). | `transfer` event |
+| **`snapshotDigest`** | The exact content the transfer was computed from. SHA-256 of canonical JSON of **every field carryover reads**: entries (id, session, exercise, weight, sets, completedAt, deleted), sessions (id, date, deleted), imported weights (all weight, provenance, identity, time and resolution fields), exercises (id, `v1Keys`). | `transfer` event |
 
 - **The digest never decides whether to transfer.** It's evidence. If v1.6 finds the same era with a different digest, something wrote to v2 during the rollback. It shows a notice and doesn't transfer again. The v2 data is safe and counts normally after roll-forward.
 - **v2 starts a new era** in the same transaction as the import (§5) when any of these is true:
@@ -102,15 +137,15 @@ liftbuddy:v16-journal { format: 1, journalId: uuid, nextSeq, events: Event[] }
 It runs once v1.6 is a writer, before v1's screens load.
 
 1. Read v2 in one read-only transaction. If v2 has no data, continue as plain v1. If reading fails, show a banner, transfer nothing, and retry next launch.
-2. Compute the digest and, for each exercise, the **winner**: the latest **dated** weight by the §6 architecture rule. Undated values are never transferred. v1 already has its own.
+2. Compute the digest and, for each exercise, the **winner**: the weight v2 would show, if it's dated or chosen with *Use* (§5.3), compared as in §5.4. Other undated values aren't transferred. v1 already has its own.
 3. Open **one `readwrite` transaction** on `kv`. Everything below happens inside it, from values read inside it:
    1. Re-read the journal, `weights` and `lastsession`. A parse failure aborts.
    2. **If a transfer from this `eraId` exists, stop.** That covers relaunches and a second tab.
    3. For each v1 key of each winner's exercise (`v1Keys`), check **never older**, per value:
-      - `lastsession` is written only if the winner is not older than any `completed` event of that exercise;
-      - `weights` is written only if the winner is not older than those **or** any `typed` or `cleared` event of that key.
+      - `lastsession` is written unless a `completed` event of that exercise is **newer** by the §5.4 order;
+      - `weights` is written unless that's the case, **or** a `typed` or `cleared` event of that key has a later `(localDate, at)`.
 
-      Equal is allowed: after a roll-forward the winner can be the imported completion itself, and merged keys should still match it.
+      **The same observation is never newer than itself.** After a roll-forward the winner is often the import of one of these very events. Both have the same `observationId` (§5.4), so they're equal, and merged keys get the value.
    4. Append the transfer event with the complete `before` values, and write the maps.
 4. Anything that fails aborts the transaction and changes nothing. A banner shows, and the next launch retries. Weights logged in between are protected by step 3.3.
 
@@ -118,11 +153,19 @@ Merged exercises (O8) share one weight, so all of their v1 keys get it. Exercise
 
 ## 5. Roll-forward
 
-v2 runs this at every boot, once it's a writer and before rollover. Reading v1 comes first. Then **one** transaction writes the observations, the raw copies, the new baseline and, if needed, the new era.
+v2 runs this at every boot, once it's a writer and before rollover. Several v2 tabs can boot together, so it's serialized and checked:
+
+1. Take the lock `lb-import` exclusively. Other v2 tabs wait their turn.
+2. Read the `device` record and note its baseline `{ id, rev }`. **Only then** read v1.
+3. Compute everything in memory.
+4. In **one** transaction: re-read the `device` record. **If the baseline isn't the one from step 2, abort and start again at step 2.** Otherwise write the observations, the raw copies, the new baseline and, if needed, the new era.
+5. Release the lock.
+
+Because v1 is read after the baseline, and the commit requires that same baseline, a slow tab holding an older copy of v1 can't move the baseline backwards. Step 4 is enough on its own; the lock only avoids repeated work.
 
 ### 5.1 Journal import (exact)
 - Each `completed` event with a numeric value becomes one `ImportedWeight`:
-  - `id = uuidv5('v16-event:' + event.id)`, `origin: 'rollback'`, `certainty: 'exact'`;
+  - `id = uuidv5('v16-event:' + event.id)`, **`sourceEventId = event.id`**, `origin: 'rollback'`, `certainty: 'exact'`;
   - `observedAt`, `observedDate` from the event;
   - `raw`, `sourceKey`, and `exerciseId` through `v1Keys`, or null if there's no match.
 - It's written only if that id doesn't exist, deleted records included. So running the import again adds nothing, and two completions at the same weight stay two observations.
@@ -157,10 +200,30 @@ An uncertain weight has `observedAt: null`, `observedDate: null` and `window: { 
 | No dated weight, and the uncertain values agree | The uncertain value is used, shown as "date unknown". It's known to be later than the migrated value |
 | No dated weight, and the uncertain values disagree | The migrated value stays, and they're shown for review |
 
-**Review** is optional and never blocks. Exercise details show "140 (Dec 20) · 145, date unknown, from the old app" with **Use 145** and **Keep 140**. Settings shows how many are waiting. *Use* records the time of the choice (`resolvedAt`, `resolvedDate`), and the weight counts from then until a newer completed workout. History still says "date unknown". *Keep* dismisses it. Both keep the record. This policy is Q-R3 (§11).
+**Review** is optional and never blocks. Exercise details show "140 (Dec 20) · 145, date unknown, from the old app" with **Use 145** and **Keep 140**. Settings shows how many are waiting. *Use* stores `resolution: 'use'` with the time of the choice (`resolvedAt`, `resolvedDate`). *Keep* stores `resolution: 'keep'`, and the weight no longer counts. Both keep the record, and the choice can be changed later.
 
-### 5.4 Carryover order
-Entries and exact observations compete by `(performedDate, completedAt, id)`, as in architecture §6. Then come uncertain values as in §5.3, then the migrated value the owner selected. A late import can't outrank a newer v2 workout, because it carries its real time.
+**A choice isn't a workout.** `resolvedAt` only decides carryover. `observedAt` and `observedDate` stay null, and History shows "date unknown · chosen Dec 22", never a workout on that day.
+
+This policy is Q-R3 (§11).
+
+### 5.4 One order for all weights
+Everything that compares weights uses the same tuple: carryover, movement memory, the transfer guard and exercise history.
+
+```
+order = (date, time, observationId)
+```
+
+| Item | date | time | `observationId` |
+|---|---|---|---|
+| v2 entry | session date | `completedAt` | `entry.id` |
+| v1.6 `completed` event | `localDate` | `at` | `event.id` |
+| Its import in v2 | `observedDate` | `observedAt` | **`sourceEventId`** (the same `event.id`) |
+| Uncertain weight chosen with *Use* (carryover only) | `resolvedDate` | `resolvedAt` | its own `id` |
+
+- **Same `observationId` means the same observation.** It's equal by definition and compared no further. An `ImportedWeight`'s own `id` is only its storage key and is never used for order when `sourceEventId` exists.
+- A chosen weight counts until a workout that's later in this order. A workout logged later for an earlier date doesn't replace it.
+- Below all of these come the unreviewed uncertain values (§5.3), then the migrated value the owner selected.
+- A late import can't outrank a newer v2 workout, because it carries its real time.
 
 ### 5.5 If the import fails
 Nothing is written. v2 shows "Weights from the old app aren't imported yet" and retries next boot. It can be used in the meantime only if the new era was saved on its own. A late import is still correct, for the reason in §5.4.
@@ -171,6 +234,7 @@ Nothing is written. v2 shows "Weights from the old app aren't imported yet" and 
 |---|---|
 | `Exercise.v1Keys: string[]` | The v1 keys (`routineId:exerciseName`, exactly as v1 spelled them) of this exercise. Never edited; survives renames |
 | `ImportedWeight.certainty` | `'exact'` or `'uncertain'`, for `origin: 'rollback'` |
+| `ImportedWeight.sourceEventId` | The journal event's id. Required and unique for `'exact'`, absent for `'uncertain'` |
 | `ImportedWeight.observedDate`, `window`, `resolution`, `resolvedAt`, `resolvedDate` | As above |
 | `Routine.v1Id` | Optional |
 | `meta` store, key `device` | `eraId`, `v1Baseline`. `inspectV2`, `writeIntoEmpty` and `clearIfMatches` must look for the key `meta` rather than count the store's records |
@@ -189,19 +253,23 @@ At import, a journal key with no mapping becomes an observation with `exerciseId
 | Transition | Behavior |
 |---|---|
 | **Cutover** v1.5 → v2 | v2 registers `/sw.js` (`no-store`). Census, then migration (§2.3) |
-| **Rollback** v2 → v1.6 | v1.6 ships its own `/sw.js`, which activates at once. v2 tabs quiesce. v1.6 waits at the fence, transfers, then deletes the `liftbuddy-v2-shell-*` caches. It serves its five files network-first, with a cache for offline |
+| **Rollback** v2 → v1.6 | v1.6 ships its own `/sw.js`, which activates at once. v1.6 becomes the authority, v2 tabs quiesce, v1.6 waits at the fence, transfers, then deletes the `liftbuddy-v2-shell-*` caches. It serves its five files network-first, with a cache for offline |
 | **Roll-forward** v1.6 → v2 | v2's worker waits, as always. v1.6 shows "Update ready"; tapping it quiesces, sends `SKIP_WAITING` and reloads. A v2 page that loaded under v1.6's worker activates its own worker once it's a writer, so going offline doesn't bring v1.6 back |
 
 - An offline device keeps its installed build until it's online. The fence and eras apply whenever the switch happens.
 - v1.6 is built and rehearsed on `rollback/v1.6` **before** cutover. A rollback publishes that prebuilt deploy.
-- **Rolling back to plain v1.5 isn't supported**, because it has no fence or journal. If it happens anyway, §5.2 recovers its weights as uncertain.
+- Each deploy also serves `/lb-release.json` (§2.1). Republishing a prebuilt rollback works, because authority comes from what the origin serves, not from a version number.
+- **Rolling back to plain v1.5 isn't supported**, because it has no fence or journal. If it happens anyway, §5.2 finds the values still present at the next v2 boot and marks them uncertain. Earlier values from that period are lost (§2.3).
 - Production still contains only its build's files. The existing build test covers it.
 
 ## 8. Failure handling
 
 | Failure | Result |
 |---|---|
-| Old-family tab still open, frozen or slow | The new build waits and writes nothing |
+| A tab of another build still open, frozen or slow | The new build waits and writes nothing |
+| An obsolete tab or cached build tries to write or take over | Read-only (§2.1) |
+| Two v2 tabs import at once | One commits. The other starts again from the new baseline |
+| A late v1.5 save | Detected at the next boot from what's left; values overwritten before that are lost (§2.3) |
 | Tab crashes while writing | IndexedDB commits or aborts that transaction. The lock is released |
 | v1.6 can't read v2, or the transfer fails | Nothing changed. Banner; retried next launch |
 | v1.6 relaunched, or opened in two tabs | One transfer per era |
@@ -228,6 +296,7 @@ Synthetic data: 3 routines, 12 exercises (Bench merged from 2 keys), weights on 
 | **H2** | Migrate | `liftbuddy-db` identical; the unmatched weight kept and reported |
 | **H3** | In v2, complete Bench at 140 and Squat at 200; leave a draft open | Both are carryover |
 | **H4** | Deploy v1.6 with the v2 tab still open | v2 saves its draft and releases; v1.6 transfers only after that; one `transfer` event; both Bench keys 140, Squat 200 |
+| **H4b** | Close v1.6, then try to log in the old v2 tab and in a v2 page restored with Back | Both stay read-only; v1.6 is still the authority |
 | **H5** | In v1.6, type 145 for Bench and tap ✓ | Exactly 1 `typed` and 1 `completed` event |
 | **H6** | Tap ✓ for Bench at 145 again later | One more `completed`, no new `typed` |
 | **H7** | Type 210 for Squat without ✓ | 1 `typed` event |
@@ -241,15 +310,15 @@ Synthetic data: 3 routines, 12 exercises (Bench merged from 2 keys), weights on 
 | **H15** | Change a completed v1 weight without a journal entry | Shown as "date unknown"; the dated weight stays |
 | **H16** | Download both backups | Both restore into a fresh v2; the v2 backup round-trips |
 
-**Pass:** H1–H16 on Chromium and WebKit in the scripted run, and H1–H13 on the phone. After every step, the other build's database is byte-identical and `liftbuddy-db` is still version 1.
+**Pass:** H1–H16 (H4b included) on Chromium and WebKit in the scripted run, and H1–H13 on the phone. After every step, the other build's database is byte-identical and `liftbuddy-db` is still version 1.
 
-## 11. Owner decisions
+## 11. Answers the spec follows
 
 | ID | Answer | Status |
 |---|---|---|
 | Q-R1 | v1.6 shows only v1-era routines and exercises | GPT recommendation, relayed by the owner 2026-12-22; final on approval |
 | Q-R2 | **Only completed weights become dated observations.** Typed values are kept raw | Same |
-| **Q-R3** | When a weight's date can't be known: a dated weight always stays, and the owner can choose the other one (§5.3) | **Open.** Recommended |
+| **Q-R3** | When a weight's date can't be known: a dated weight always stays, and the owner can choose the other one (§5.3) | Recommended, accepted by GPT, relayed by the owner 2026-12-22; final on approval. Never a forced prompt |
 
 ## 12. Acceptance tests
 
@@ -259,21 +328,27 @@ Named regressions, run on Chromium and WebKit where they need tabs or locks:
 |---|---|
 | **RR1a** | v2 tab open at rollback, with an unsaved draft: no v1.6 write until released; draft kept |
 | **RR1b** | v1.6 tab open at roll-forward with a pending 600 ms save: the value is saved, then v2 starts |
-| **RR1c** | A tab that ignores the message or is frozen: the other family stays blocked until it closes |
-| **RR1d** | Both families start at the same moment: exactly one becomes a writer |
+| **RR1c** | A tab that ignores the message or is frozen: the new build stays blocked until it closes |
+| **RR1d** | Two builds start at the same moment: only the one the origin serves becomes a writer |
 | **RR1e** | A write attempted after release is refused; a tab restored from the back/forward cache must re-enter |
-| **RR1f** | v1.5 tab at cutover blocks the commit; a late v1.5 write after migration becomes uncertain |
-| **RR1g** | Web Locks unavailable: read-only with a message |
+| **RR1f** | v1.5 tab at cutover blocks the commit. A late v1.5 whole-map save after migration: what's left is found and marked uncertain, v2's own data is unchanged, and an overwritten intermediate value is **expected** to be missing |
+| **RR1g** | Web Locks or the control database unavailable: read-only with a message |
+| **RR1h** | Every row of the §2.1 obsolete-build table: online, offline, cached and restored |
+| **RR1i** | An obsolete tab asks the active writer to finish: ignored, and authority unchanged |
+| **RR1j** | A deploy between a tab's origin check and the gate: the epoch check makes it start again |
+| **RR1k** | A model test of every order of entry steps for three builds: never two builds writing, never a writer without authority |
 | **RR2a** | Two rollbacks with identical v2 content still get their own `rollbackId` |
 | **RR2b** | A carryover field changes while ids and `updatedAt` don't: the digest changes, no second transfer, notice shown |
 | **RR2c** | A `completed` event written between computing the winners and the transaction is not overwritten |
 | **RR2d** | Never older, per value: older, newer and same-day winners; typed newer than the winner; merged keys |
+| **RR2e** | The winner is the import of the newest `completed` event, for ids that sort either way: equal, and the other merged key is updated |
 | **RR3a** | 140 → 145 → 140 without a journal, across three boots: two separate changes |
 | **RR3b** | An import delayed until after a newer v2 workout: the v2 workout stays carryover |
 | **RR3c** | Import fails, then retries: the same ids; baseline moves once |
 | **RR3d** | An unexplained change that a transfer overwrote is still found |
-| **RR3e** | Each row of §5.3, *Use* and *Keep*, and a newer workout after *Use* |
+| **RR3e** | Each row of §5.3, *Use* and *Keep*, changing the choice, a newer workout after *Use*, a backfilled older one, and History never showing the choice as a workout date |
 | **RR3f** | Restore on another device: no false differences |
+| **RR3g** | Two v2 tabs boot together and their v1 reads finish in **reverse** order: the baseline ends at the newer state, nothing is imported twice, and the slower tab starts again. Run with and without `lb-import` |
 | **RR4a** | Two completions at the same weight: two observations |
 | **RR4b** | Typed without ✓: no observation, carryover unchanged, raw value recoverable from v2's backup |
 | **RR4c** | ✓ while the timer is pending: one transaction, no late second save |
@@ -286,8 +361,8 @@ The §8 table is covered by fault injection. v1's 53-check regression suite runs
 
 | Finding | Resolution |
 |---|---|
-| **R1** Exclusive writers | Web Locks fence, quiescing with pending saves, v1.5 census plus detection (§2); RR1a–g, H1, H4, H9 |
-| **R2** Digest as identity; guard outside the transaction | `eraId` / `rollbackId` / `snapshotDigest` separated (§3); every check inside the transfer transaction (§4.2); RR2a–d |
-| **R3** False recency and lost observations | Per-event ids, advancing baseline, explicit uncertainty and review policy (§5); RR3a–f, H15 |
+| **R1** Exclusive writers | Authority from the origin plus Web Locks, quiescing with pending saves (§2.1–2.2); v1.5 census with its limits stated (§2.3); RR1a–k, H1, H4, H4b, H9 |
+| **R2** Digest as identity; guard outside the transaction | `eraId` / `rollbackId` / `snapshotDigest` separated (§3); every check inside the transfer transaction (§4.2); RR2a–e |
+| **R3** False recency and lost observations | Per-event ids, serialized imports with a baseline check, explicit uncertainty and review policy, one order with one observation identity (§5); RR3a–g, RR2e, H15 |
 | **R4** Logging vs rehearsal | Typed and completed are separate events, and only completed counts (§4.1, §5.1); H5–H7, H10; RR4a–d |
 | **S4** (weights) | Unmatched weights are valid and preserved (§6); RS4d, H2 |
