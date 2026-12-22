@@ -119,22 +119,26 @@ Rules: `docs/SCHEDULING_SPEC.md` (the §4.6 gate). These answers replace the O1,
 - **Plan activation (decided).** Choose a **starting step** and an **effective date (today or tomorrow)**. The default is today if no workout has been started today, otherwise tomorrow. Existing sessions, history and manual date assignments are kept.
 - **Editing the active plan (decided).** The **next pending step keeps its identity** through reordering. If that step is removed or replaced, its successor or replacement is next, and the outcome is **previewed before Save**. It never silently resets to Step 1.
 
+### Scheduling, weight and rollback details (recommended in GPT's PR #6 review, relayed by the owner 2026-12-22)
+The specs follow these answers. **They become final when the owner approves the specs.**
+- **Q-A.** Replacing a planned workout **uses up its rotation step**, and the confirmation says so clearly. Move is how to keep it.
+- **Q-B.** Skip leaves the date **empty**. Later dates don't shift.
+- **Q-C.** A manually moved workout that's missed is marked missed and **doesn't hold the rotation**. It can be moved again.
+- **Q-D.** Activating a plan keeps pinned dates, and the new rotation **flows around them**.
+- **Q-E.** Logging a missed workout afterwards **doesn't change the schedule**.
+- **Q-F.** The pending workout shows a passive, unobtrusive missed-day label.
+- **Q-G.** Archived routines **keep their existing assignments**, flagged as archived.
+- **Q-H.** New weight input is limited to **0–2,000 lb with up to two decimals**. − / + on a blank field starts from the previous weight, or 0 if there is none. **Imported values outside those limits are kept as they are**, shown, and still count. The limits apply only when the owner enters a new value.
+- **Q-R1.** During a rollback, v1.6 shows only v1-era routines and exercises.
+- **Q-R2.** During a rollback, **only completed exercise weights** become dated carryover observations. Typed, unchecked values are kept raw for recovery and never count (L17).
+- **O7.** No adding an exercise that isn't in the routine during a workout in the first release. Choosing between a slot's existing alternatives stays supported.
+
 ## Open: owner decision needed
 
 Each item has a recommendation. Nothing below is settled until the owner answers. Owner-approved decisions live only in the sections above, never in this table.
 
 | ID | Question | Recommendation | Blocks |
 |---|---|---|---|
-| **Q-A** | Assigning a workout on a date that had a rotation step: is that step used up, or pushed back a day? | Used up (L29: no cascade). Move is the way to keep it. | Phase 3 (SCHEDULING_SPEC §11) |
-| **Q-B** | Skip: does the day stay empty with later dates kept, or does everything move up a day? | Stays empty, later dates kept. | Phase 3 (SCHEDULING_SPEC §11) |
-| **Q-C** | Does a missed workout that was moved or pinned by hand hold the rotation? | No. It's outside the rotation; it shows missed on its date. | Phase 3 (SCHEDULING_SPEC §11) |
-| **Q-D** | After activating a plan, does the new rotation flow around existing pins, or do pins take the place of new-plan steps? | Flow around; no step lost. | Phase 3 (SCHEDULING_SPEC §11) |
-| **Q-E** | Does backfilling the pending workout on a past date advance the rotation automatically? | No. The owner uses Skip. | Phase 3 (SCHEDULING_SPEC §11) |
-| **Q-F** | Show a passive "(missed Mon)" label on the pending workout? | Yes, a label only. | Phase 3 (SCHEDULING_SPEC §11) |
-| **Q-G** | An archived routine still in the active plan or pinned: keep it scheduled and flagged, or drop it? | Keep and flag; still loggable. | Phase 3 (SCHEDULING_SPEC §11) |
-| **Q-H** | Weight entry limits: 0 to 2,000 lb, up to two decimals? And does ± on a blank field start from the previous weight (else 0)? | Yes to both. | Phase 3 (O11 detail) |
-| **Q-R1** | During a rollback, v1.6 shows only v1-era routines and exercises. Accept? | Accept: rollback is an emergency fallback. | Phase 3 (ROLLBACK_SPEC §11) |
-| **Q-R2** | Does a weight typed in v1.6 (before ✓) count after roll-forward, or only completed ones? | Both. In v1 the typed value is the remembered weight. | Phase 3 (ROLLBACK_SPEC §11) |
-| **O7** | Can you add an exercise that isn't in the routine during a session? | Not in the first build. Add it to the backlog. | Phase 3 |
+| **Q-R3** | After a rollback, a weight whose date can't be known conflicts with a dated one. Which counts? | The dated one stays. The other is shown as "date unknown", and the owner can choose it. Expected only if an old v1.5 tab was left open or v1.5 was deployed by mistake. | Phase 3 (ROLLBACK_SPEC §5.3) |
 | **O10** | Which cloud backend: Supabase or Firebase? (See TECHNICAL_ARCHITECTURE §7.) | **Supabase**, accepting that the free tier pauses after 7 days of low activity, or $25/mo for Pro. The alternative is Firebase, which doesn't pause but ties the local storage layer to the vendor. | Phase 4 |
 | **O15** | Deploy workflow: keep uploading by hand, or move to git pushes with Netlify deploy previews? | Git-based, with a pull request per phase. Each PR gets a preview URL to test on the phone before merging. | Phase 2 |

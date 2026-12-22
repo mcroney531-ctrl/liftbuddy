@@ -1,8 +1,8 @@
 # LiftBuddy: Scheduling specification (Phase 3 gate, TECHNICAL_ARCHITECTURE §4.6)
 
-Status: **proposed, for independent review.** This closes the §4.6 gate once the owner approves it. Implementation is not authorized yet.
+Status: **proposed, revision 2 (2026-12-22), for focused review.** It answers findings S1–S4 of the PR #6 review (§13). The gate closes when the owner approves the spec. Implementation is not authorized.
 
-It implements the owner's scheduling decisions of 2026-12-21 (PRODUCT_DECISIONS: O1 Rest, O1 progression, O1a, O1b, O2, O3, plan activation, active-plan editing) together with L6–L10, L29, L38, R1 and R4. It replaces §4.1–4.5 and refines §4.6. Where this spec needs a product answer it doesn't have, it says so in §11 and proposes one; nothing in §11 is decided.
+It implements the owner's decisions of 2026-12-21 (O1, O1a, O1b, O2, O3, plan activation, active-plan editing) with L6–L10, L29, L38, R1 and R4, and follows the Q-A to Q-G answers in §11. It replaces architecture §4.1–4.5 and refines §4.6.
 
 All examples use synthetic data.
 
@@ -12,295 +12,369 @@ All examples use synthetic data.
 
 | Term | Meaning |
 |---|---|
-| **Plan** | A `Sequence`: an ordered list of steps, each a routine id or `rest`. Any length ≥ 1. Several plans may exist; at most one is active. |
-| **Row** | One position in a plan's step list. Two rows can name the same routine (Push · Pull · Push · Legs). |
-| **Occurrence** | One use of a row, numbered absolutely: occurrence *n* is row `n mod len`. Occurrence numbers only increase while a plan stays active and unedited. |
-| **Pointer** | `SeqState.pointer`: the lowest occurrence that hasn't been used up. |
-| **Pending occurrence** | The first occurrence ≥ pointer that isn't consumed. It's what Plan shows as "Next step". |
-| **Pin** | An `Override`: a date whose plan entry was set by hand (a routine, `rest`, or `none`). Pinned dates never move. |
-| **Consumed occurrence** | A future occurrence that a pin took the place of (§3). It is never projected. |
-| **Projection** | Today and later dates, computed on read. Never stored. |
-| **Rollover** | Freezing each finished day into a `DayRecord` and applying progression (§5). |
-| **Today** | The device's local calendar date (`YYYY-MM-DD` in the current time zone). |
+| **Plan** | A `Sequence`: an ordered list of steps. A step is a routine id, `rest`, or `none`. Any length ≥ 1. At most one plan is active, and there may be none. |
+| **Open step** | A `none` step. v1 cycles could leave a day unassigned, and Phase 2 migration keeps those as `none` (`v1-to-v2.js`, `mapRoutineRef`). |
+| **Row** | One position in a plan. Two rows can name the same routine. |
+| **Revision** (`rev`) | A number identifying one numbering of one plan's occurrences. A new one is issued at every activation and every edit that changes the steps. Never reused. |
+| **Occurrence** | One use of a row, written `{ rev, n }`: row `n mod len`. An occurrence number means nothing without its revision. |
+| **Pointer** | The lowest occurrence of the current revision that rollover hasn't passed. |
+| **Pending occurrence** | The first occurrence ≥ pointer that isn't consumed. Plan shows it as "Next step". |
+| **Pin** | A live `Override`: a date set by hand to a routine, `rest` or `none`. |
+| **Consumed occurrence** | An occurrence that a pin took the place of (§3.2). Never projected. |
+| **Schedule day** | `max(today, lastRolloverDate + 1)`: the first date that is projected. Normally it's today; they differ only after the clock moves back (§5.1). |
 
-## 2. Stored state (Phase 3 schema, `meta.schemaVersion` 3)
+Dates are local calendar keys (`YYYY-MM-DD`).
 
-Additions to the Phase 2 records are marked **new**. They are all optional fields, so Phase 2 records stay valid; §10 gives the 2 → 3 migration.
+## 2. Stored state (schema 3)
+
+New fields are marked **new**. §10 covers the upgrade.
 
 ```
-Sequence  { id, name, steps: (routineId | 'rest')[], order, deleted, ... }          // unchanged
-SeqState  { id, sequenceId, pointer, consumedAhead: number[], lastRolloverDate,
-            missRecordedFor: number | null,                                  // new (§5, O1a)
-            pendingActivation: { sequenceId, pointer, effectiveDate } | null, // new (§7.1)
+Sequence  { id, name, steps: (routineId | 'rest' | 'none')[], order, deleted, ... }   // unchanged
+SeqState  { id,                                     // exactly one record, even with no active plan
+            sequenceId: uuid | null,                // null = no active plan (new: nullable)
+            rev, nextRev,                           // new: current revision; next one to issue
+            pointer, consumedAhead: number[], lastRolloverDate,
+            missRecordedFor: number | null,         // new: occurrence of `rev` with a recorded miss
+            pendingActivation: { sequenceId, rev, pointer, effectiveDate } | null,   // new
+            scheduleVersion,                        // new: +1 on every write that can change the schedule
             ... }
-Override  { id, date, value: routineId | 'rest' | 'none',
-            consumes: number | null,                                         // new (§3)
-            kind: 'assign' | 'move' | 'swap' | 'clear' | 'skip' | 'shift' | 'migrated', // new
-            actionId: uuid | null,                                           // new: pins made by one Move/Swap
+Override  { id, date, value,
+            consumes: { rev, n } | null,            // new: live consumption, remapped by plan edits
+            pinnedOver: { rev, n } | null,          // new: audit only, written once, never remapped
+            kind: 'assign' | 'move' | 'swap' | 'clear' | 'skip' | 'shift' | 'migrated',   // new
+            actionId: uuid | null,                  // new: shared by the pins of one action
+            prior: { value, kind, actionId } | null, // new: what this pin replaced, for Undo
             deleted, ... }
-DayRecord { id, date, planned, source: 'sequence' | 'manual',
-            outcome: 'done' | 'partial' | 'missed' | 'rest' | 'skipped' | 'none',
-            sequenceId?: uuid, occurrence?: number,                          // new (audit only, §5)
+DayRecord { id, date, planned, source: 'sequence' | 'manual' | 'none',   // 'none' is new: no active plan
+            outcome,
+            sequenceId?, rev?, occurrence?, reason?: 'repeat-miss' | 'open-step',   // new: audit only
             ... }
 ```
 
-- `Override.id` stays `uuidv5('override:' + date)`, so a date has at most one live pin. Re-pinning a date updates its record.
-- **`consumedAhead` becomes a derived value.** It always equals `{ o.consumes | o live, o.consumes ≠ null, o.consumes ≥ pointer }`. The stored field is kept (Phase 2 schema, backups) and rewritten in the same transaction as any pin change. At boot, a mismatch is repaired from the pins, and the pins win. This makes "remove a pin" return its occurrence without any bookkeeping of its own.
-- Pins on past dates aren't deleted at rollover. They're inert for projection and kept as the record of what was pinned. Their `consumes` still counts while it's ≥ pointer (§5.3).
+- A date has at most one live pin (`Override.id = uuidv5('override:' + date)`). Re-pinning updates that record. Pinning a date whose record is deleted starts afresh: nothing carries over from the deleted pin.
+- **Live consumption is derived.** For a revision *r* with pointer *p*, it's `{ consumes.n | pin is live, consumes.rev = r, consumes.n ≥ p }`. **A pin from another revision consumes nothing**, so a spent occurrence can't come back when a later edit restarts numbering.
+- **History and scheduling are separate.** `pinnedOver` and the DayRecord audit fields say what happened under which revision. No rule reads them.
+- `SeqState.consumedAhead` stays for compatibility. It's rewritten with the derived set for the current revision in every schedule write. If they differ at boot, the pins win.
 
 ## 3. Projection
 
+### 3.1 The function
+
 ```
-project(fromDate, days, state, plan, pins):
-  consumed = derived consumedAhead
-  n = state.pointer
-  for each date d in [fromDate, fromDate + days):
-    if pin on d → { date: d, planned: pin.value, source: 'manual' }
-    else:
-      while n ∈ consumed: n++
-      { date: d, planned: plan.steps[n mod len], source: 'sequence', occurrence: n }; n++
+project(today, state, plans, pins, from, to):
+  base  = max(today, state.lastRolloverDate + 1)                 // the schedule day
+  S     = { plan: state.sequenceId, rev: state.rev, n: state.pointer }
+  for each date d from base through to:                          // always starts at base
+    a = state.pendingActivation
+    if a and d ≥ a.effectiveDate and S isn't already a:
+      S = { plan: a.sequenceId, rev: a.rev, n: a.pointer }       // the boundary, before d is evaluated
+    if pin on d        → { d, pin.value, source 'manual' }
+    else if no S.plan  → { d, 'none', source 'none' }
+    else: while S.n is consumed in S.rev: S.n++
+          → { d, steps[S.n mod len], source 'sequence', rev: S.rev, occurrence: S.n };  S.n++
+  return only the dates ≥ from
 ```
 
-This is Phase 2's `project()` unchanged (`v2/js/model/schedule.js`). With no active plan, every unpinned date is `none`.
+- **A later start date.** Next week's screen passes `from` = that Monday. The walk still begins at the schedule day, because the pointer belongs there. Starting the walk at `from` would show the pending workout on every week opened.
+- **Dates before the schedule day** come from DayRecords, never from projection.
+- **Future activation.** Dates before `effectiveDate` use the current plan. Dates on or after it use the new plan. This is the same rule rollover uses, so a preview and the later result can't disagree.
 
-**Which occurrence a pin consumes.** When a date that is **not** pinned becomes pinned, the new pin consumes the occurrence projected on that date at that moment, except for a Shift pin (§6.6), which consumes nothing. When an already pinned date is re-pinned, it keeps its existing `consumes`. A pin consumes at most one occurrence, always one that sat on its own date. That single rule gives L7/L29's "no cascade" for every action below.
+### 3.2 What a pin consumes
 
-## 4. Invariants
+When an unpinned date becomes pinned, the pin consumes the occurrence projected there, **with the revision it was projected under**. Exceptions:
+- a Shift pin consumes nothing (§6.6);
+- a date with no active plan has nothing to consume.
 
-These hold after every write and are what the tests check (§9).
+Re-pinning a pinned date keeps its `consumes`. So a pin consumes at most one occurrence, always from its own date, and that gives "no cascade" (L7, L29).
+
+## 4. Invariants, and where each one applies
 
 | # | Invariant |
 |---|---|
-| **I1** | **Determinism.** The projection is a pure function of (today, `SeqState`, the active plan, pins). Two devices with the same records show the same schedule. |
-| **I2** | **No cascade (L7, L29).** Assign, Replace, Move, Swap and Clear change the projection only on the dates they name. Every other date in the next 28 days keeps the same routine, source and occurrence. |
-| **I3** | **Shift is the one deliberate cascade (L8, O3).** Shift from D inserts a pinned Rest on D′, the first unpinned date ≥ D. Dates before D′ and every pinned date are unchanged. The unpinned dates after D′, in order, get the occurrences that D′ and the unpinned dates after it had, in order: everything moves back one unpinned day. |
-| **I4** | **No double projection.** No occurrence appears on two dates, and a consumed occurrence never appears. |
-| **I5** | **Progression happens only at rollover.** Logging, correcting or finishing today's workout never changes today's or any date's projection. |
-| **I6** | **Misses hold the rotation (L9, O1).** A missed sequence workout leaves the pointer where it was. Exactly one `missed` DayRecord exists per missed occurrence (O1a). |
-| **I7** | **History is frozen (R4).** No action, plan edit, activation, archive or restore rewrites a DayRecord, a session or an entry. |
-| **I8** | **Scheduling never touches workout data.** No scheduling action creates, deletes or edits a `Session`, `Entry` or `SessionDraft`. |
-| **I9** | **Rollover is atomic and idempotent.** Replaying a gap of N days in one go gives the same records as N daily rollovers. Running it twice, or from two tabs, writes nothing the second time. |
-| **I10** | **The pointer never moves backwards** except at an activation or an active-plan edit, which renumber occurrences on purpose (§7). |
-| **I11** | **Pins are pins.** No action except the explicit one on that date (re-pin, revert) changes a pinned date's value. That includes Shift, misses, rollover, edits, activation and archive. |
+| **I1** | The projection is a pure function of today, `SeqState`, plans and pins. |
+| **I2** | **No cascade.** Dates the operation doesn't name keep the same value, source and occurrence. |
+| **I3** | **Shift.** With D′ the first unpinned date ≥ D: dates before D′ and all pins are unchanged; the unpinned dates after D′ take, in order, what D′ and the unpinned dates after it had. Across a pending activation, this holds within each plan's own dates. |
+| **I4** | No occurrence `{ rev, n }` is projected twice. A consumed one is never projected. No two live pins consume the same one. |
+| **I5** | The pointer doesn't change. |
+| **I6** | A missed rotation workout leaves the pointer in place, with exactly one `missed` DayRecord per missed occurrence. |
+| **I7** | Existing DayRecords, sessions and entries are unchanged. |
+| **I8** | No `Session`, `Entry` or `SessionDraft` is created, changed or deleted. |
+| **I9** | Rollover is atomic and idempotent. N days at once equals N daily rollovers. |
+| **I10** | Within a revision, the pointer never moves back. |
+| **I11** | Pins on dates the operation doesn't name keep their date and value. |
+
+They don't all apply to every operation. Tests assert exactly the marked ones:
+
+| Operation | I1 | I2 | I3 | I4 | I5 | I6 | I7 | I8 | I9 | I10 | I11 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Assign, Replace, Move, Swap, Clear, Skip | ✓ | ✓ | | ✓ | ✓ | | ✓ | ✓ | | ✓ | ✓ |
+| Shift | ✓ | | ✓ | ✓ | ✓ | | ✓ | ✓ | | ✓ | ✓ |
+| Undo right after the action | ✓ | exact restore | | ✓ | ✓ | | ✓ | ✓ | | ✓ | ✓ |
+| Later Undo, Revert to plan | ✓ | only as previewed | | ✓ | ✓ | | ✓ | ✓ | | ✓ | ✓ |
+| Activate, cancel activation, edit a plan | ✓ | only as previewed | | ✓ | new `rev` | | ✓ | ✓ | | ✓ | ✓ |
+| Rollover | ✓ | | | ✓ | §5.2 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Log, correct, finish, backfill | ✓ | ✓ all dates | | ✓ | ✓ | | DayRecords | | | ✓ | ✓ |
+| Archive/restore routine, delete/restore inactive plan | ✓ | ✓ all dates | | ✓ | ✓ | | ✓ | ✓ | | ✓ | ✓ |
 
 ## 5. Rollover
 
 ### 5.1 When and how
 
-- It runs on boot, when the app becomes visible again, and from a timer at local midnight while the app is open.
-- It processes every date from `lastRolloverDate + 1` through **yesterday**, oldest first. Each date is evaluated against the state as it stood *before* that date, so a three-week gap with the app closed replays exactly as three weeks of daily rollovers would (I9).
-- All of it, every DayRecord and the final `SeqState`, is written in **one** `readwrite` transaction. The transaction first re-reads `SeqState` and stops if `lastRolloverDate` has already moved, so two tabs or a double trigger can't apply a day twice. If the transaction fails, nothing changed and the next trigger retries it. `DayRecord.id` is `uuidv5('day:' + date)`, so even a retried write can't duplicate.
-- **Clock and time zone.** Dates are local calendar keys. If the device clock or zone moves *backwards* so that today ≤ `lastRolloverDate`, rollover does nothing: it never deletes or rewrites records. A date that already has a DayRecord renders as a past day even if the clock now calls it today, and logging on it still works (§8). Moving forwards is ordinary catch-up.
-- Device restarts and long inactivity need nothing extra: rollover is driven by dates, not by elapsed timers.
-- A `pendingActivation` whose `effectiveDate` falls inside the processed range is applied before that date is evaluated (§7.1).
+It runs at boot, when the app becomes visible, and at local midnight while open. In **one** `readwrite` transaction it:
 
-### 5.2 Evaluating one date *d*
+1. re-reads `SeqState`;
+2. for each date *d* from `lastRolloverDate + 1` through yesterday: **applies a pending activation if `d ≥ effectiveDate`**, then evaluates *d* (§5.2), writes its DayRecord and moves `lastRolloverDate`;
+3. **settles today:** applies a pending activation if `today ≥ effectiveDate`. This runs even when there were no days to process.
 
-Let *p* = the projection of *d* from the state before *d*. Let **S(R)** = the session on *d* for routine R with at least one completed, non-deleted entry (§5 of the architecture: a session only exists once an entry has been saved).
+**Applying an activation** copies `sequenceId`, `rev` and `pointer` into `SeqState`, sets `missRecordedFor` to null and clears `pendingActivation`. No pin is rewritten: pins from the old revision consume nothing under the new one.
 
-| *p* | What happened on *d* | DayRecord (`planned` / `outcome`) | Progression |
+- **Step 3 fixes the late activation.** With E = Wednesday, a Wednesday boot processes Tuesday under the old plan, then activates. Even if step 3 hasn't run yet, §3.1 already projects Wednesday from the new plan, so what's shown and logged is right either way.
+- **Two tabs or a repeated trigger:** the second transaction finds nothing left to do. A failed transaction changes nothing and is retried. `DayRecord.id = uuidv5('day:' + date)`.
+- **No active plan:** rollover still runs, so pins become DayRecords.
+- **The clock or time zone moves back:** dates up to `lastRolloverDate` stay frozen and nothing is rewritten. Projection starts at the schedule day.
+- **Long inactivity and restarts** need nothing extra. Rollover depends on dates, not timers.
+- **The pending activation's plan is missing or deleted** (damaged data, since §7.4 prevents it): it isn't applied. The current plan stays, and Plan shows the problem.
+
+### 5.2 Evaluating a date
+
+**S(R)** is the session on *d* for routine R with at least one completed, non-deleted entry.
+
+| Projection of *d* | What happened | DayRecord `planned` / `outcome` | Progression |
 |---|---|---|---|
-| sequence, **Rest** (occurrence *o*) | (anything) | Rest / `rest` | pointer = *o* + 1. **Planned Rest advances by the day passing (O1 Rest).** |
-| sequence, routine R (occurrence *o*) | S(R) exists, every required slot covered | R / `done` | pointer = *o* + 1; `missRecordedFor` = null |
-| sequence, routine R | S(R) exists, not every required slot covered | R / `partial` | pointer = *o* + 1; `missRecordedFor` = null. **A partial workout uses up its step (O1b).** |
-| sequence, routine R | no S(R), and `missRecordedFor` ≠ *o* | R / `missed` | pointer unchanged; `missRecordedFor` = *o* (**L9, O1**) |
-| sequence, routine R | no S(R), and `missRecordedFor` = *o* | `none` / `none` | pointer unchanged. **A repeat of a miss is unplanned, not a second miss (O1a).** |
-| pinned routine R | S(R) exists | R / `done` or `partial` | none: pinned days never move progression |
-| pinned routine R | no S(R) | R / `missed` | none (see §11, Q-C) |
-| pinned `rest` | | Rest / `rest` | none |
-| pinned `none`, kind `skip` | | `none` / `skipped` | none |
-| pinned `none`, other kinds | | `none` / `none` | none |
+| rotation, **Rest** at *n* | anything | rest / `rest` | pointer = *n* + 1 |
+| rotation, **open step** at *n* | anything | none / `none`, reason `open-step` | pointer = *n* + 1 |
+| rotation, routine R at *n* | S(R), all required slots covered | R / `done` | pointer = *n* + 1; miss cleared |
+| rotation, routine R at *n* | S(R), not all covered | R / `partial` | pointer = *n* + 1; miss cleared (**O1b**) |
+| rotation, routine R at *n* | no S(R), `missRecordedFor` ≠ *n* | R / `missed` | pointer stays; `missRecordedFor` = *n* (**O1**) |
+| rotation, routine R at *n* | no S(R), `missRecordedFor` = *n* | none / `none`, reason `repeat-miss` | pointer stays (**O1a**) |
+| pinned routine R | S(R) | R / `done` or `partial` | none |
+| pinned routine R | no S(R) | R / `missed` | none (**Q-C**) |
+| pinned `rest` | anything | rest / `rest` | none |
+| pinned `none` | anything | none / `skipped` for kind `skip`, otherwise `none` | none |
+| no active plan, unpinned | anything | none / `none`, source `none` | none |
 
-- **"Done" vs "partial" is a snapshot.** The DayRecord keeps the status the session had at rollover. History and Week show a session's status live from its entries, so a later correction is reflected there (L22, "History retains its actual partial status"). Neither one moves the pointer again (I5).
-- **Sessions for another routine.** A session for routine X on a date planned for R (because the date was re-planned after the workout started, §5 of the architecture) stays in History. It doesn't count for R.
-- `DayRecord.sequenceId` and `occurrence` are written for sequence days, for audit and tests only. No rule reads them, because occurrence numbers restart at an activation or edit.
-
-### 5.3 Pointer after a day
-
-"pointer = *o* + 1" means the pointer jumps past everything up to *o*. Consumed occurrences below the new pointer are spent for good and drop out of the derived `consumedAhead`. A pin's `consumes` stays on its record for audit.
+- **Open steps pass with the day, like Rest.** There's nothing to log, so holding would stall the rotation forever. That matches v1.
+- **Outcome is a snapshot.** Week and History show a session's current status from its entries, so a later correction shows there. The pointer isn't revisited.
+- A session for a different routine than planned stays in History and doesn't count for R.
 
 ## 6. Actions
 
-Every action is one `readwrite` transaction over `overrides` and `seqState`. It's previewed when it changes more than its own dates (Shift, Revert in some cases, plan edits, activation). "D is a sequence date" means D ≥ today, D is unpinned, and the projection gives it occurrence *o*<sub>D</sub>.
+### 6.0 Committing safely
 
-### 6.1 Assign / Replace (Week, L29)
-Set D to routine R, `rest` or `none`.
-- D is a sequence date: pin D = value, `consumes` = *o*<sub>D</sub>, kind `assign`. **The occurrence on D is used up for this pass through the rotation** (I2). That is the behavior L29 requires, and it's flagged for confirmation in §11, Q-A.
-- D is already pinned: update the value and keep `consumes`.
-- A date with a session keeps its session (I8). The new plan shows beside it.
+Every action is one `readwrite` transaction.
+
+- **Stale previews can't commit.** Opening a confirmation or preview records `{ scheduleVersion, today }`. The commit transaction re-reads both. If either changed (another tab, a rollover, midnight), it aborts, writes nothing, and the preview is rebuilt with "Your schedule changed. Check it again." It never applies the old result to the new state.
+- Actions are computed inside the transaction from the records read there, never from the screen's copy.
+- Only dates ≥ the schedule day can be changed.
+- An action that changes any unnamed date shows a preview of the next 14 days first (Shift, some Undos and Reverts, plan changes).
+
+### 6.1 Assign / Replace (Q-A)
+Pin D = value, kind `assign`. If D held a rotation step, **that step is used up for this round**. The confirmation says so before saving: *"Push won't come back until the next round. To keep it, move it instead."*
 
 ### 6.2 Move A → B
-Moving the workout on A to B, where A ≥ today and B ≥ today, A ≠ B.
-- **B is a sequence date:** this is a **Swap** (6.3).
-- **B is pinned, or there's no active plan:** pin B = A's value (B keeps its `consumes`), pin A = `none` (A consumes *o*<sub>A</sub> if A was a sequence date, or keeps its `consumes`). Both pins get kind `move` and the same `actionId`.
-- **Moving a workout that is already pinned** (§4.6 gate) follows the same rules: A's pin keeps its `consumes` and becomes `none`.
+- **B holds a rotation step:** it's a Swap (§6.3).
+- **B is pinned, or there's no active plan:** pin B = A's value and A = `none`, kind `move`, one `actionId`. B's previous pinned value is replaced and kept in `prior`.
+- Moving an already pinned workout follows the same rules.
 
 ### 6.3 Swap A ↔ B
-Pin A = B's value and B = A's value. Each side that was a sequence date consumes its own occurrence; each side that was pinned keeps its `consumes`. Kind `swap`, one `actionId`.
+Pin each date with the other's value, kind `swap`, one `actionId`.
 
 ### 6.4 Clear D
-Pin D = `none` and consume *o*<sub>D</sub> (or keep `consumes`). Kind `clear`. Nothing else moves.
+Pin D = `none`, kind `clear`.
 
-### 6.5 Skip (O2)
-Skip applies to the **pending occurrence** *p*, wherever it currently projects (today, or the first unpinned date after a run of pins).
-- Pin that date = `none`, `consumes` = *p*, kind `skip`. At rollover it records `skipped`.
-- Later dates don't move (I2). The next step shows on the next unpinned date. Whether Skip should instead pull later workouts forward is §11, Q-B.
-- Skipping a missed workout works the same way: the pending occurrence is the missed one.
+### 6.5 Skip (O2, Q-B)
+Skip applies to the pending occurrence when it's a **workout** and there's an active plan. Pin the date it projects on = `none`, kind `skip`. The day stays empty and later dates don't move.
 
 ### 6.6 Shift plan from here (L8, O3)
-From date D ≥ today: let D′ be the first unpinned date ≥ D. Pin D′ = `rest`, `consumes` = null, kind `shift`. Because it consumes nothing, every later unpinned date gets the occurrence of the unpinned date before it (I3). Pinned dates stay (**O3**). The preview shows the next 14 days before and after.
+Pin D′, the first unpinned date ≥ D, = `rest`, kind `shift`, consuming nothing. Later rotation dates move back one unpinned day. Pins stay. It needs an active plan.
 
-### 6.7 Revert a pin to the plan
-Revert deletes the pin (soft), which returns its `consumes`. For pins sharing an `actionId` (a Move or Swap), Revert offers to revert the whole action. That's the normal case: undoing a move.
-- **If nothing has rolled over, been missed, shifted or edited since the pin was made,** the date gets its original occurrence back and no other date changes. The tests check that this "undo" is exact.
-- **Otherwise** the returned occurrence rejoins the rotation in order, which can move later unpinned dates. Revert then shows a preview before confirming.
-- Pins on past dates can't be reverted. They're history.
+### 6.7 Undo and Revert to plan
+These are different, and the screen names them differently.
 
-### 6.8 Missed workouts (O2)
-Nothing happens automatically: no prompt, no rescheduling, no skip. A missed sequence workout stays pending, so it projects onto the next unpinned date (I6). That's usually today, so "Do it today" needs no separate action. Week marks the past date `missed`. The owner adjusts with Move, Shift or Skip if they want to. A passive "(missed Mon)" label on the pending workout is §11, Q-F.
+- **Undo** reverses one whole action, on all its dates. A pin with `prior` gets that value, kind and `actionId` back. A pin without one is deleted, which releases its occurrence.
+  - It's offered only while **every** pin of that `actionId` is still live, unchanged and on a date ≥ the schedule day.
+  - Re-pinning a date gives it a new `actionId`. So if one side of a Move or Swap was later changed, or has passed, the group is broken and Undo isn't offered.
+- **Revert to plan** deletes the pin on one date, which rejoins the rotation. It's always available on a pinned date ≥ the schedule day. If the pin came from a Move or Swap, the preview says the other date is not changed.
+- Both are computed first. If any other date would change, for example because a miss moved the rotation in the meantime, the 14-day preview is shown before saving.
 
-### 6.9 Logging on a past date
-Week can open a past date, and Day can log on it (backfill). Logging never changes progression or DayRecords after the fact (I5, I7). If the pending workout was really done on a past date, the owner can Skip it. Whether a backfill should consume the pending occurrence automatically is §11, Q-E.
+### 6.8 Missed workouts (O2, Q-F)
+Nothing automatic happens. The missed workout stays pending and projects on the next unpinned date. It carries a small passive label, "(missed Mon)". Move, Shift and Skip are available.
+
+### 6.9 Logging on a past date (Q-E)
+Allowed. It never changes the schedule, a DayRecord or the pointer. If the pending workout really was done that day, the owner can Skip it.
 
 ## 7. Plans
 
 ### 7.1 Activation
-The owner picks a plan, a **starting step** (row *s*) and an **effective date** E, which is today or tomorrow.
-- **Default E:** today if no workout has been started today (no session with a completed entry dated today), otherwise tomorrow.
-- **E = today:** in one transaction, `SeqState` = { sequenceId, pointer = *s*, `missRecordedFor` = null }, and every live pin's `consumes` = null.
-- **E = tomorrow:** store `pendingActivation` = { sequenceId, pointer = *s*, effectiveDate = E }. Today keeps the current plan. Rollover applies it before evaluating E, with the same writes as above. Until then, Plan shows "Starts tomorrow: X". Activating again replaces the pending activation.
-- **Preserved:** sessions, entries, DayRecords and every pin's date and value (I7, I11). Only future unpinned dates change, which is what L38 says.
-- **Pins consume nothing in the new plan.** Their old `consumes` referred to the old plan's numbering. The new rotation starts at step *s* on the first unpinned date ≥ E and flows around existing pins. This is a proposal: §11, Q-D.
-- The previous plan's pending workout isn't carried over. That's the point of choosing a starting step.
+Choose a plan, a starting row *s*, and an effective date E, today or tomorrow. The default is today if no session dated today has a completed entry, otherwise tomorrow.
 
-### 7.2 Editing the active plan (staged, L37)
-The editor's draft keeps each row's **original index** alongside its value, so it knows each row's identity through reorders, replacements and inserts. Repeated routines stay distinct, and no schema change is needed.
+- Activation writes `pendingActivation = { sequenceId, rev: nextRev++, pointer: s, effectiveDate: E }`. If E is today, the same transaction settles it at once (§5.1 step 3).
+- **Existing pins** keep their date and value. They belong to the old revision, so the new rotation **flows around them** (Q-D).
+- **Pins made before the boundary** on dates ≥ E consume occurrences of the pending revision, because that's what those dates show (§3.2).
+- **Replacing or cancelling** a pending activation is previewed. Revisions are never reused, so pins made against the dropped one consume nothing.
+- Until E, Plan shows the current plan and "Starts tomorrow: X".
+- Sessions, entries and DayRecords aren't touched.
 
-On Save, with the pending occurrence on original row *r*:
-1. **Next step.** If row *r* survives (moved or replaced), it stays next: replaced means its replacement is next. If *r* was removed, the next surviving row after it in the **original** order is next, wrapping around. If every row was removed, Save is blocked (a plan needs ≥ 1 step). **Never silently Step 1.**
-2. **Pointer.** pointer = the new index of that row.
-3. **Consumed occurrences.** Each live pin consuming an occurrence ≥ the old pointer is mapped by identity: the *k*-th upcoming use of row *x* in the old order maps to the *k*-th upcoming use of row *x* in the new order, counted from the new pointer. If row *x* was removed, the pin consumes nothing.
-4. **`missRecordedFor`** is kept (mapped to the new pointer) only if row *r* survived unreplaced. Otherwise it's null.
-5. One transaction writes the `Sequence`, `SeqState` and the remapped pins.
+### 7.2 Editing the active or pending plan
+The draft keeps each row's original index, so rows keep their identity through reorders and replacements. Repeated routines stay distinct.
 
-**Preview before Save** (required): "Next step: X · Step k of N", and the next 14 dates now vs after Save, with changed dates marked. Cancel discards the draft. Editing an inactive plan just saves the steps.
+On Save, for the plan state being edited (pointer *p*, revision *r*, pending occurrence *P*):
 
-### 7.3 Archived routines (O22)
-- Archiving a routine doesn't change any plan, pin or projection (I11). Plan and Week flag the affected steps and dates, and the routine stays loggable because it still resolves (L16). §11, Q-G.
-- Restoring removes the flag. Nothing else changes.
-- The routine picker hides archived routines for new steps and pins.
+1. **Anchor.** *A* = *P* if its row survives (moved or replaced). Otherwise *A* is the next occurrence after *P*, in the old order, that isn't consumed and whose row survives.
+2. **If no old row survives,** Save asks for a starting step. It never falls back to Step 1.
+3. **New numbering.** Issue a new `rev`. The new pointer is the new index of *A*'s row.
+4. **Remap live consumption only.** For each live pin consuming an occurrence of *r* at or after *p*:
+   - before *A*, or its row was removed → `consumes` = null;
+   - otherwise it's the *k*-th use of its row counted from *A*, and it maps to the *k*-th use of that row counted from the new pointer.
 
-### 7.4 Deleted plans (O22)
-- Only an inactive plan can be deleted (soft, `deleted: true`). Undo clears the flag. No `SeqState`, pin or DayRecord changes.
-- DayRecords keep `sequenceId` and still render, because they store the planned routine itself.
+   Pins with an older revision, or an occurrence before *p*, are **not touched**. They're spent.
+5. **`missRecordedFor`** maps to the new pointer if *A* = *P* and that row's step is unchanged. Otherwise it's null.
+6. The plan, `SeqState` and the remapped pins are written in one transaction.
 
-## 8. Today and the calendar
+**Which states are remapped.** Editing the active plan remaps the current state. Editing the plan of a pending activation remaps that state's start row and pins, and `effectiveDate` stays. If it's the same plan in both, both are remapped, each with its own new revision. Editing any other plan only saves its steps. Renaming never issues a revision.
 
-- **Today is live.** It is projected until it rolls over. Completing today's workout shows on today's card from the session, while the pointer moves only at rollover (I5).
-- **A workout past midnight.** A session belongs to the date it was started on (the Day screen's date). Entries saved after midnight still go to that session. If rollover runs mid-workout, the day freezes as `partial` with the pointer advanced; the session completes normally and History shows it complete.
-- **Reopening and correcting** a past session (O18) edits only that session's entries. It never creates a session on another date or changes a DayRecord, the pointer or any pin (I5, I7, I8).
+**Preview before Save:** "Next: X · Step k of N", and the next 14 days before and after. Open steps can be kept, moved, replaced or removed. The editor doesn't add new ones.
+
+### 7.3 Archived routines (Q-G)
+Archiving changes no plan, pin or date. Existing assignments stay, flagged "Archived", and can still be logged. Restoring clears the flag. Archived routines aren't offered for new steps or pins.
+
+### 7.4 Deleting a plan (O22)
+Refused for the active plan **and for the plan of a pending activation**; cancel the activation first. Otherwise it's a soft delete that can be undone, with no effect on the schedule. Undo restores the plan as saved, not active.
+
+### 7.5 No active plan
+This is v1 with Cycle Mode off, and it's a valid state. Unpinned dates are open. Assign, Move, Swap and Clear work and consume nothing. Skip and Shift aren't offered. Activating a plan starts a rotation as in §7.1.
+
+## 8. Today, midnight and corrections
+- Completing today's workout doesn't move the schedule. The pointer moves at rollover.
+- A session belongs to the date it was started for. Entries saved after midnight stay with it. If the day froze as `partial`, the session can still become complete, and History shows that.
+- Correcting a past session changes only its entries.
 
 ## 9. Worked examples
 
-Plan **PPRL** = [Push, Pull, Rest, Legs] (rows 0–3). It's activated on Mon 2027-01-04 with pointer 0. Occurrence *n* is written as routine·*n*.
+Plan **PPRL** = [Push, Pull, Rest, Legs], active on Mon 2027-01-04, pointer 0, revision 1. `*` marks a pin.
 
-**Baseline**
+| | Mon 4 | Tue 5 | Wed 6 | Thu 7 | Fri 8 | Sat 9 | Sun 10 |
+|---|---|---|---|---|---|---|---|
+| **Baseline** | Push·0 | Pull·1 | Rest·2 | Legs·3 | Push·4 | Pull·5 | Rest·6 |
+| **E3** Move Thu → Sat (a swap) | Push·0 | Pull·1 | Rest·2 | Pull* | Push·4 | Legs* | Rest·6 |
+| **E4** Clear Fri, then Move Thu → Fri | Push·0 | Pull·1 | Rest·2 | none* | Legs* | Pull·5 | Rest·6 |
+| **E4, undo the Move** | Push·0 | Pull·1 | Rest·2 | Legs·3 | none* | Pull·5 | Rest·6 |
+| **E5** Shift from Tue | Push·0 | Rest* | Pull·1 | Rest·2 | Legs·3 | Push·4 | Pull·5 |
+| **E6** E3, then Push done Mon and Pull missed Tue | done | missed | Pull·1 | Pull* | Rest·2 | Legs* | Push·4 |
 
-| Mon 4 | Tue 5 | Wed 6 | Thu 7 | Fri 8 | Sat 9 | Sun 10 |
-|---|---|---|---|---|---|---|
-| Push·0 | Pull·1 | Rest·2 | Legs·3 | Push·4 | Pull·5 | Rest·6 |
+E4's undo brings back the cleared Friday. It doesn't also undo the Clear.
 
-**E1. A miss, then a repeat (O1, O1a).** Push done Monday. Pull is not done Tuesday or Wednesday.
-- Mon → `done`, pointer 1. Tue → Pull `missed`, `missRecordedFor` 1, pointer stays 1.
-- Wed projects Pull·1 again. Planned Rest moved back a day too, because unplanned days off aren't Rest.
-- Wed passes with nothing logged → `none`/`none` (one miss only). Thu projects Pull·1; done → pointer 2. Fri Rest·2 → pointer 3. Sat Legs·3.
+**E1. Misses (O1, O1a).** Push is done Monday, then nothing until Friday. Tue `missed`, Wed and Thu `none`. Friday shows Pull·1.
 
-**E2. A partial workout (O1b).** Tuesday's Pull has 1 of 5 required slots. Tue → `partial`, pointer 2. Wed Rest·2. History shows the session as partial.
+**E2. Partial (O1b).** One of five required slots is done Tuesday. Tuesday is `partial`, and Wednesday shows Rest·2.
 
-**E3. Move onto a sequence date = Swap.** Today Mon, pointer 0. Move Thu (Legs·3) to Sat (Pull·5).
-- Thu pin = Pull, consumes 3. Sat pin = Legs, consumes 5.
-- Mon–Wed, Fri (Push·4) and Sun (Rest·6) are unchanged (I2).
+**E7. Skip.** Skipping Monday leaves it empty and Tuesday stays Pull·1. Undo restores Push·0.
 
-**E4. Move onto an open date.** Today Mon. Clear Fri (pin `none`, consumes 4), then Move Thu Legs to Fri. Fri pin = Legs (keeps consumes 4); Thu pin = `none`, consumes 3. Sat Pull·5 is unchanged.
+**E8. Activation at the boundary (S1).** Today is Tue 5 and Pull has a completed entry. Activate UL = [Upper, Lower] at Lower. E defaults to Wed 6.
 
-**E5. Shift from Tue.** Today Mon. Tue pin = Rest (kind `shift`, consumes nothing). Then Mon Push·0, Tue Rest (pin), Wed Pull·1, Thu Rest·2, Fri Legs·3, Sat Push·4. Any earlier pin keeps its date.
+| Viewed or opened on | Result |
+|---|---|
+| **Tuesday (preview)** | Tue Pull·1, Wed Lower·1, Thu Upper·2 |
+| **Wednesday (boot)** | Tue frozen `done` under PPRL. UL is active **now**; today is Lower·1 |
+| **Wednesday, Lower logged** | Counts for Lower·1. On Thursday: Wed `done`, today Upper·2 |
+| **First opened again on Saturday, nothing logged after Tuesday** | Tue `done` (PPRL), Wed Lower `missed`, Thu and Fri `none`, today Lower·1 |
 
-**E6. Combined: swap, then a miss.** E3's swap, then Mon done and Tue Pull missed. Consumed = {3, 5}, pointer 1.
-- Wed Pull·1 (pending), Thu Pull (pin), Fri Rest·2, Sat Legs (pin), Sun Push·4.
-- Pins kept their dates. 3 and 5 never project (I4). Pull appears Wed and Thu: a visible consequence of a swap followed by a miss, not a bug. The test asserts exactly this table.
+**E9. Editing after several rounds (S2).** Tue 5 was cleared, consuming `{1, 1}`. The rotation then ran to Thu 14 (pointer 10, Rest next), and Sun 17 is cleared, consuming `{1, 13}`. Reorder to [Legs, Pull, Push, Rest]:
+- Rest is still next. New revision 2, pointer 3.
+- The upcoming clear is remapped: `{1, 13}` is the first Pull after the anchor, so it becomes `{2, 5}`.
+- Tuesday's old `{1, 1}` is untouched and consumes nothing.
+- Result from Thu 14: Rest·3, Legs·4, Push·6, none*, Rest·7, Legs·8, Pull·9.
 
-**E7. Combined: skip, then revert.** Today Mon. Skip → Mon pin `none` (skip), consumes 0. Tue Pull·1, unchanged. Revert the skip the same day → Mon Push·0 again, nothing else changed (exact undo, §6.7).
+**E10. A half-changed swap (S3).** After E3, Sat is reassigned to Push. Undo is no longer offered for the swap. "Revert to plan" on Thu gives Legs·3 and leaves Sat as Push.
 
-**E8. Activation effective tomorrow.** Today Tue 5, and Pull·1 already has a completed entry. Activate plan UL = [Upper, Lower] at row 1.
-- E defaults to Wed 6, because a workout was started today. Today stays Pull under PPRL and rolls over as `done`.
-- From Wed: Lower·1, Upper·2, Lower·3, and so on, flowing around existing pins. History through Tue is unchanged.
+**E11. A v1 cycle with an open day (S3).** [Push, none] from Monday, Push done: Tue is `none` (open step), and Wed shows Push·2.
 
-**E9. Editing the active plan.** PPRL, pending Pull (row 1).
-- Reorder to [Legs, Pull, Push, Rest] → next is still Pull, now "Step 2 of 4".
-- Remove Pull instead → next is Rest (the next surviving row after Pull in the original order).
-- Replace Pull with Rows → next is Rows. The preview shows each case before Save.
+## 10. Upgrade from schema 2 to 3
 
-## 10. Migration and compatibility (schema 2 → 3)
+**How it runs**
+1. **Preflight, read-only.** Read every store, compute the schema-3 dataset in memory, and validate all of it. Any problem stops here with nothing written, and the app opens in safe mode with the report and recovery downloads.
+2. **Commit.** Open `liftbuddy-v2` at IndexedDB version 2. Inside the single `versionchange` transaction, re-read the records, repeat the same synchronous transform and validation, and write. Any mismatch aborts, which leaves version 1 and all its data as they were.
+   - Values that need async hashing are computed in preflight.
+   - The version change is also a fence between v2 builds: an older v2 tab's connection is closed by `versionchange`, and it can't reopen the database at version 1.
 
-- **Upgrade.** `meta.schemaVersion` 3. It runs once at boot, in one transaction, before any Phase 3 write:
-  - **Pins from the Phase 2 migration** get `kind: 'migrated'`, `actionId: null`, and `consumes` = the occurrence their date had in the migrated weekday cycle: `pointer + daysBetween(lastRolloverDate + 1, date)`.
-  - This reproduces exactly the `consumedAhead` the Phase 2 migration wrote (`v1-to-v2.js`), because Phase 2 never rolls over or edits pins. The upgrade **checks** that equality and aborts into the safe-mode report if it doesn't hold. It never guesses.
-  - `SeqState` gets `missRecordedFor: null`, `pendingActivation: null`.
-- **Fresh migrations from v1** (at cutover) write schema 3 directly, the same way.
-- **Weekday drift is expected.** v1's cycle is tied to weekdays. After cutover, a miss holds the rotation (L9), so the rotation stops lining up with weekdays at the first miss. That's L6, but worth telling the owner at cutover.
-- **Backups.** A v2 backup from schema 2 imports and is upgraded the same way. A schema-3 backup carries the new fields. `validateV2Backup` accepts 2 and 3, and refuses anything newer.
-- **Validation.** `validate.js` and `validateDataset` add:
-  - field checks;
-  - "`consumes` is unique among live pins";
-  - "stored `consumedAhead` equals the derived value", which is repaired from pins, not quarantined;
-  - "`pendingActivation.sequenceId` resolves to a non-deleted plan".
+**What changes**
 
-## 11. Open questions for the owner (not decided)
+| Phase 2 data | Schema 3 |
+|---|---|
+| `SeqState` present | `rev` 1, `nextRev` 2, `missRecordedFor` null, `pendingActivation` null, `scheduleVersion` 1 |
+| **No `SeqState`** (Cycle Mode off, or its default cycle was missing) | One is created with `sequenceId: null`, `pointer` 0, `consumedAhead` []. `lastRolloverDate` is the day before the migration's local date, adjusted if needed so that every DayRecord is on or before it and every pin is after it |
+| Pins, with a `SeqState` | kind `migrated`; `consumes` and `pinnedOver` = `{ rev: 1, n: pointer + days from (lastRolloverDate + 1) to the date }` |
+| **Pins, without one** | kind `migrated`; `consumes` and `pinnedOver` = null |
+| Plans with `none` steps | Unchanged |
 
-Each has a recommendation. The spec above uses the recommendation, so a different answer changes the named section.
+- **Check for pins with a `SeqState`:** the derived set must equal the stored `consumedAhead`. Phase 2 wrote both from the same formula and never edits either, so a difference means damaged data. It stops the upgrade.
+- The weight-related part of the upgrade, unmatched weights included, is in ROLLBACK_SPEC §6.
+- **Fresh migrations** from v1 write schema 3 directly, through the same function.
+- **Backups:** `validateV2Backup` accepts schema 2 (upgraded in memory, then validated) and 3. It refuses anything newer.
+- **New validation:** exactly one `SeqState`; no live consumption used twice; `rev` and any pending `rev` below `nextRev`; a pending activation refers to an existing, non-deleted plan; a plan is required only when `sequenceId` isn't null.
 
-| ID | Question | Recommendation | Changes |
-|---|---|---|---|
-| **Q-A** | Assigning or replacing a workout on a date that had a rotation step: is that step used up, or pushed to the next day? | **Used up.** L29 says assign never cascades. The confirm copy says "Push is replaced this round. To keep it, use Move." | §6.1 |
-| **Q-B** | Skip: does the skipped day stay empty with later dates kept, or does everything after it move up a day? | **Stays empty, later dates kept.** That matches Clear and L7. Pulling later dates forward would be a second deliberate cascade that no decision asks for. | §6.5 |
-| **Q-C** | A workout moved or pinned by hand is missed on its date. Does it hold the rotation? | **No.** It was placed by hand and is outside the rotation. It shows `missed` on its date, and the owner can move it again. | §5.2 |
-| **Q-D** | After activating a plan, do existing pinned dates take the place of a new-plan step, or does the new rotation flow around them? | **Flow around.** No new-plan step is lost. | §7.1 |
-| **Q-E** | Backfilling the pending workout on a past date: should it count as done and advance the rotation? | **No automatic change.** The owner uses Skip. Keeps rollover the only progression path (I5). | §6.9 |
-| **Q-F** | Show a passive "(missed Mon)" label on the pending workout? It's not a prompt. | **Yes**, label only. | §6.8 |
-| **Q-G** | An archived routine is still in the active plan or pinned: keep it scheduled and flagged, or drop it from the schedule? | **Keep and flag**, still loggable. Archiving never changes the schedule silently. | §7.3 |
+After cutover, the first missed workout breaks v1's weekday alignment. That follows from L6 and L9.
+
+## 11. Answers the spec follows
+
+GPT recommended these in the PR #6 review, and the owner relayed them on 2026-12-22. They become final when the owner approves this spec.
+
+| ID | Answer | Where |
+|---|---|---|
+| Q-A | Replacing a planned workout uses up its step, and the confirmation says so | §6.1 |
+| Q-B | Skip leaves the day empty; later dates don't move | §6.5 |
+| Q-C | Missing a hand-placed workout doesn't hold the rotation | §5.2 |
+| Q-D | A new rotation flows around pinned dates | §7.1 |
+| Q-E | Logging on a past date never changes the schedule | §6.9 |
+| Q-F | A passive "(missed Mon)" label | §6.8 |
+| Q-G | Archived routines keep their assignments, flagged | §7.3 |
+
+**Consequences worth knowing** (needed to make the rules work, not separate features): open steps pass with the day (§5.2); an edit that removes every old row asks for a starting step (§7.2); a plan waiting to start can't be deleted (§7.4).
 
 ## 12. Acceptance tests
 
-Unit tests use `node --test` and synthetic fixtures. They're table-driven, and every test asserts the invariants of §4 as well as its own expectations.
+`node --test`, synthetic fixtures, a mocked clock. **The named regressions must pass before the generator is relied on.** Each test asserts the invariants marked for its operation in §4, and no others.
 
-**Projection and rollover**
-- S1 Baseline projection over 28 days for 1-, 4-, 7- and 9-step plans, including repeated routines.
-- S2 Rest rolls over and advances. An unplanned day off doesn't (E1).
-- S3 One miss, then repeats: one `missed`, then `none`/`none`, pointer held (E1).
-- S4 Partial consumes; a later correction to complete changes History's status but not the DayRecord or pointer (E2).
-- S5 A gap of 1, 7, 30 and 400 days replayed in one rollover equals daily rollovers (I9).
-- S6 Rollover run twice, or from two simulated tabs, writes once.
-- S7 Clock moved back a day or across time zones: no record changes. Forward: catch-up.
-- S8 A session started before midnight and completed after it.
-- S9 A session for a different routine on a planned date doesn't count.
+**Named regressions for the PR #6 findings**
 
-**Actions** (each also asserts I2 or I3 over 28 days)
-- S10 Assign/Replace on a sequence date, a pinned date and today with a session (E3–E4, Q-A).
-- S11 Move onto a sequence date (swap), onto a pinned date, onto `none`, and moving an already pinned workout.
-- S12 Swap with one or both sides pinned.
-- S13 Clear, Skip (today, after pins, of a missed workout), Shift (from a sequence date, from a pinned date, with later pins).
-- S14 Revert: exact undo when nothing happened since; preview and order-preserving reinsert after a miss or rollover; whole-action revert for Move/Swap; past pins refuse.
+| Test | Case |
+|---|---|
+| **RS1a** | Tuesday preview of a Wednesday activation: Tue old plan, Wed on new plan (E8) |
+| **RS1b** | Wednesday boot: activated the same day, Tuesday frozen under the old plan |
+| **RS1c** | Wednesday logging, both with step 3 already run and with the app left open past midnight |
+| **RS1d** | Catch-up across the boundary by 1, 3 and 30 days, equal to daily rollovers |
+| **RS1e** | A pin made on Tuesday for Thursday consumes the new plan's occurrence; the activation is then cancelled or replaced |
+| **RS2a** | Edit after three full rounds with one spent and one upcoming consumed occurrence: exact E9 result |
+| **RS2b** | A past pin whose occurrence is still ahead (a miss held the pointer), then an edit: remapped, not lost |
+| **RS2c** | Edit, run, edit again, activate, and return to the first plan: no old consumption reappears; every `pinnedOver` is unchanged |
+| **RS3a** | `none` steps: projection, rollover, as the pending step, editing (E11) |
+| **RS3b** | No active plan: every action, rollover, then activation |
+| **RS3c** | Projection for a week 1, 4 and 52 weeks ahead equals the same dates in one long projection |
+| **RS3d** | Pending activation whose plan is edited, renamed or deleted (refused), and where it's the active plan restarted at another step |
+| **RS3e** | Move or Swap, then one side is reassigned, cleared, reverted or passes: Undo not offered; Revert affects one date (E10) |
+| **RS3f** | Undo of a Move onto a cleared date restores the Clear (E4) |
+| **RS3g** | A stale preview: a second tab's action, a rollover, or midnight between preview and commit. Nothing is written and the preview is rebuilt |
+| **RS4a** | Upgrade with no `SeqState`, with and without pins |
+| **RS4b** | Upgrade with pins and a `SeqState`: consumption equals Phase 2's; the 28-day view is unchanged |
+| **RS4c** | Damaged `consumedAhead`, or an abort injected mid-commit: version 1 data byte-identical |
 
-**Plans**
-- S15 Activation today and tomorrow, the default rule, pending activation replaced, applied inside a multi-day rollover, pins kept and flowed around (E8).
-- S16 Active-plan edit: reorder, replace, remove next row, remove all but one, repeated routines, consumed pins remapped, preview equals result (E9).
-- S17 Archive and restore a routine used in the active plan and in pins: projection unchanged.
-- S18 Delete and restore an inactive plan; deleting the active plan refused.
+**Coverage by area**
+- **S1–S9, projection and rollover:** plan lengths 1, 4, 7 and 9 with repeated routines; Rest vs unplanned days off; misses and repeats; partial then corrected; gaps of 1 to 400 days; double and two-tab rollover; clock and time-zone changes; sessions across midnight; a session for another routine.
+- **S10–S14, actions:** each action on rotation dates, pinned dates and today with a session; Skip after pins and of a missed workout; Shift before and after pins; immediate and later Undo; Revert.
+- **S15–S18, plans:** activation today and tomorrow and the default rule; reorder, replace, insert and remove, including the pending row; preview equals result; archive/restore; delete/restore.
+- **S19–S20, compatibility:** the 2 → 3 upgrade on every Phase 2 fixture; a schema-2 backup restored into schema 3; schema-3 round trip.
 
-**Combined sequences.** A seeded, deterministic generator builds 1,000 scenarios of 5–40 steps mixing every action, sessions (done, partial, none, other routine), corrections, misses, rollovers of 0–10 days, activations, edits, archive/restore and pin reverts. After every step it checks I1–I11 against the previous step. It also checks the named sequences E6 and E7 and their results exactly. A failing seed is printed and added as a fixed regression case.
+**Generator.** 1,000 seeded scenarios of 5–40 operations, including edits of active and pending plans, plans with `none` steps, and rollovers of 1–10 days. Each step asserts only the invariants its operation is marked for. A failing seed becomes a named case. **Mutation check:** removing the revision check, today's settle step, open-step progression, `prior` restoration or the edit anchor must each make a test fail.
 
-**Migration**
-- S19 The 2 → 3 upgrade on Phase 2 fixtures reproduces `consumedAhead`. A tampered dataset fails closed.
-- S20 A schema-2 backup imports into schema 3.
+**E2E** (Chromium and WebKit): miss, then Week; Move and reload; Shift preview and confirm; edit preview equals the saved result; a Wednesday activation across a mocked midnight; a stale preview from a second tab.
 
-**E2E** (Chromium and WebKit, synthetic data): miss → Week shows missed and today shows the same workout; Move then reload; Shift preview then confirm; plan edit preview equals the saved result; activation tomorrow survives a reload and applies the next day (with a mocked clock).
+## 13. Review findings
+
+| Finding | Resolution |
+|---|---|
+| **S1** Activation a day late | The boundary is applied in projection, before each rolled-over day, and at today (§3.1, §5.1); RS1a–e |
+| **S2** Historical pins consuming after renumbering | Revision namespace; only live consumption is remapped; audit identity kept apart (§2, §7.2); RS2a–c |
+| **S3** Underspecified states | `none` steps (§5.2), no active plan (§7.5), later dates (§3.1), pending plan edited or deleted (§7.2, §7.4), partial undo (§6.7), stale previews (§6.0); RS3a–g |
+| **S4** Upgrade refusing valid data | No `SeqState` handled; preflight, then one atomic commit (§10); unmatched weights in ROLLBACK_SPEC §6; RS4a–c |
+| Invariants asserted universally | Per-operation matrix (§4) |

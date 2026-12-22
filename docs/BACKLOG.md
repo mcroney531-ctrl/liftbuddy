@@ -46,9 +46,13 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 ## Phase 3: MVP and cutover
 | Item | Ref |
 |---|---|
-| **Phase 3 gates specified, under review (2026-12-21):** `docs/SCHEDULING_SPEC.md` and `docs/ROLLBACK_SPEC.md`; implementation order in IMPLEMENTATION_ROADMAP (slices 3.1–3.11). Not authorized until the owner approves after independent review | §4.6, §9.2, §17 |
-| Owner answers to SCHEDULING_SPEC Q-A–Q-G, Q-H and ROLLBACK_SPEC Q-R1–Q-R2 (each has a recommendation the specs follow) | PRODUCT_DECISIONS open table |
-| Schema 3: the optional fields and the checked 2 → 3 upgrade (slice 3.1) | SCHEDULING_SPEC §2, §10; ROLLBACK_SPEC §6 |
+| **Phase 3 gates specified, revision 2 under review (2026-12-22):** `docs/SCHEDULING_SPEC.md` and `docs/ROLLBACK_SPEC.md`; implementation order in IMPLEMENTATION_ROADMAP (slices 3.1–3.11). Not authorized until the owner approves after independent review | §4.6, §9.2, §17 |
+| Owner approval of both specs (makes Q-A–Q-H, Q-R1, Q-R2 and O7 final) and an answer to Q-R3 | PRODUCT_DECISIONS |
+| Schema 3 and its preflighted, atomic upgrade, accepting no `SeqState`, `none` steps and unmatched weights (slice 3.1; PR #6 review S3, S4) | SCHEDULING_SPEC §2, §10; ROLLBACK_SPEC §6 |
+| Write fence between build families: Web Locks, pending saves flushed, v1.5 census at cutover (slices 3.1, 3.10; PR #6 review R1) | ROLLBACK_SPEC §2 |
+| Named regressions RS1–RS4 and RR1–RR4, before the randomized generator (PR #6 review) | SCHEDULING_SPEC §12, ROLLBACK_SPEC §12 |
+| Stale schedule previews can't commit; the Replace confirmation says the step is used up (PR #6 review S3, Q-A) | SCHEDULING_SPEC §6.0, §6.1 |
+| Review of "date unknown" weights in exercise details (Q-R3) | ROLLBACK_SPEC §5.3 |
 | `inspectV2` validates the actual meta record (not just that one exists), and a v1 database with no `kv` store is classified as inconsistent, not absent (PR #4 review round 2, non-blocking) | §8 |
 | Full validation of sessions and entries (snapshot slots, entry slot references, set lists), replacing the Phase 2 rule that refuses any in a v2 backup | §3, §8 |
 | ~~**Design checkpoint: Plan, routine editor, History**~~ delivered 2026-12-21 (`docs/design/DESIGN_CHECKPOINT_2.md`) | O21, L36–L41 |
@@ -81,7 +85,7 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 | Acceptance tests for archive → restore routine and delete → restore inactive plan, each confirming history and sessions are unchanged (PR #5 review, non-blocking) | O22 |
 | Exercise history shows dated weights from a v1.6 rollback roll-forward (`observedAt`) as dated observations, distinct from undated migration weights (PR #5 review, non-blocking) | L15, L41, §9.2 |
 | UX-16–UX-21, UX-23–UX-28 acceptance (synthetic fixtures) | checkpoint 2 §6 |
-| v1.6 rollback build (reads v2 latest weights into v1 keys; logs `liftbuddy:v16-weightlog`) + roll-forward delta import with `observedAt` | R7, §9.2 |
+| v1.6 rollback build (transfers v2's latest dated weights into v1 keys; records `liftbuddy:v16-journal`) + roll-forward import | R7, §9.2, ROLLBACK_SPEC |
 | Cutover release and rollback rehearsal | §9.2 |
 
 ## Phase 4: Cloud sync
