@@ -36,7 +36,9 @@ function stampV2() {
   const page = `${OUT}/v2/index.html`;
   writeFileSync(page, readFileSync(page, 'utf8').replace('<meta name="lb-build" content="dev">', `<meta name="lb-build" content="${version}">`));
   // The service worker file itself must never be cached by the browser or CDN.
-  writeFileSync(`${OUT}/_headers`, '/v2/sw.js\n  Cache-Control: no-store\n');
+  writeFileSync(`${OUT}/_headers`, '/v2/sw.js\n  Cache-Control: no-store\n/lb-release.json\n  Cache-Control: no-store\n');
+  // Which build this deploy serves: the only thing that can make it the active one (ROLLBACK_SPEC §2.1).
+  writeFileSync(`${OUT}/lb-release.json`, JSON.stringify({ buildId: version, family: 'v2' }) + '\n');
   console.log(`stamped v2 ${version}: ${files.length} files precached`);
 }
 console.log(`built ${OUT}/ for context=${CONTEXT}: v1${CONTEXT !== 'production' ? ' + v2' : ' only'}`);

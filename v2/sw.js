@@ -34,6 +34,7 @@ self.addEventListener('fetch', event => {
   if (!STAMPED || req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== location.origin) return; // fonts, future Supabase: not handled here
+  if (url.pathname === '/lb-release.json') return; // which build is deployed: only the origin may answer (ROLLBACK_SPEC §2.1)
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
     if (req.mode === 'navigate') {

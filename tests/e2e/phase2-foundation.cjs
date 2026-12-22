@@ -113,7 +113,7 @@ async function chooseAllConflicts(page) {
     const after = await dumpV1(page);
     const meta = await v2Meta(page);
     log('v1 on device: preview shown, all checks pass, commit gated on weight choices (O9)', previewShown && checksOk && commitDisabledBefore && commitEnabled, { previewShown, checksOk, commitDisabledBefore, commitEnabled });
-    log('commit writes v2 and it persists across reload', dataShown && persisted && meta && meta.schemaVersion === 2, { dataShown, persisted });
+    log('commit writes v2 and it persists across reload', dataShown && persisted && meta && meta.schemaVersion === 3, { dataShown, persisted });
     log('v1 database byte-identical and still version 1 after migration', JSON.stringify(before) === JSON.stringify(after) && after.version === 1, { version: after && after.version });
     await page.screenshot({ path: path.join(OUT, 'migrated.png'), fullPage: true });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);

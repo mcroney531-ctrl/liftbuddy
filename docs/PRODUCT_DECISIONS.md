@@ -119,8 +119,8 @@ Rules: `docs/SCHEDULING_SPEC.md` (the §4.6 gate). These answers replace the O1,
 - **Plan activation (decided).** Choose a **starting step** and an **effective date (today or tomorrow)**. The default is today if no workout has been started today, otherwise tomorrow. Existing sessions, history and manual date assignments are kept.
 - **Editing the active plan (decided).** The **next pending step keeps its identity** through reordering. If that step is removed or replaced, its successor or replacement is next, and the outcome is **previewed before Save**. It never silently resets to Step 1.
 
-### Scheduling, weight and rollback details (recommended in GPT's PR #6 review, relayed by the owner 2026-12-22)
-The specs follow these answers. **They become final when the owner approves the specs.**
+### Scheduling, weight and rollback details (recommended in GPT's PR #6 review; approved by the owner 2026-12-22 with PR #6 at `3e4327d`)
+The specs follow these answers. **Final since the owner approved the specs.**
 - **Q-A.** Replacing a planned workout **uses up its rotation step**, and the confirmation says so clearly. Move is how to keep it.
 - **Q-B.** Skip leaves the date **empty**. Later dates don't shift.
 - **Q-C.** A manually moved workout that's missed is marked missed and **doesn't hold the rotation**. It can be moved again.

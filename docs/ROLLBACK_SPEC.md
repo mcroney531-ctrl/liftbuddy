@@ -1,6 +1,6 @@
 # LiftBuddy: Cutover, rollback and roll-forward specification (Phase 3 gate, TECHNICAL_ARCHITECTURE §9.2)
 
-Status: **proposed, revision 3 (2026-12-22), for focused review.** It answers findings R1–R4 and the weight part of S4 of the PR #6 review, and the follow-ups on R1 and R3 (§13). The gate closes when the owner approves the spec. Implementation is not authorized.
+Status: **approved by the owner 2026-12-22** (PR #6 at `3e4327d`, revision 3). It answers findings R1–R4 and the weight part of S4 of the PR #6 review, and the follow-ups on R1 and R3 (§13). Slices are authorized one at a time, each with its own review. Cutover needs separate authorization.
 
 It covers the period between cutover (v2 at `/`) and Phase 4 sync, on one device. All test data is synthetic (O16).
 
@@ -238,7 +238,8 @@ Nothing is written. v2 shows "Weights from the old app aren't imported yet" and 
 | `ImportedWeight.observedDate`, `window`, `resolution`, `resolvedAt`, `resolvedDate` | As above |
 | `Routine.v1Id` | Optional |
 | `meta` store, key `device` | `eraId`, `v1Baseline`. `inspectV2`, `writeIntoEmpty` and `clearIfMatches` must look for the key `meta` rather than count the store's records |
-| `backups` ids | `v16-journal:<journalId>` and `v1-changes`, next to `v1-at-migration`. Validated and round-tripped |
+| `backups` ids | `v16-journal:<journalId>` = `{ id, at, raw }` with v1.6's journal exactly as stored, and `v1-changes` = `{ id, changes: [{ id, key, kind, before, after, window }] }`, next to `v1-at-migration`. Validated and round-tripped |
+| First `v1Baseline` of data upgraded or migrated on this device | The `weights` and `lastsession` in the migration snapshot, so later v1 changes still show up. For data that came from a file: what this device's v1 holds at that moment |
 
 **Filling `v1Keys` for Phase 2 data** (part of the preflight and atomic upgrade in SCHEDULING_SPEC §10):
 1. **Linked weights** give the mapping directly: `sourceKey` → `exerciseId`.
@@ -316,9 +317,9 @@ Synthetic data: 3 routines, 12 exercises (Bench merged from 2 keys), weights on 
 
 | ID | Answer | Status |
 |---|---|---|
-| Q-R1 | v1.6 shows only v1-era routines and exercises | GPT recommendation, relayed by the owner 2026-12-22; final on approval |
+| Q-R1 | v1.6 shows only v1-era routines and exercises | Final: GPT recommendation, approved by the owner 2026-12-22 |
 | Q-R2 | **Only completed weights become dated observations.** Typed values are kept raw | Same |
-| **Q-R3** | When a weight's date can't be known: a dated weight always stays, and the owner can choose the other one (§5.3) | Recommended, accepted by GPT, relayed by the owner 2026-12-22; final on approval. Never a forced prompt |
+| **Q-R3** | When a weight's date can't be known: a dated weight always stays, and the owner can choose the other one (§5.3) | Final: accepted by GPT, approved by the owner 2026-12-22. Never a forced prompt |
 
 ## 12. Acceptance tests
 

@@ -1,0 +1,1560 @@
+{
+ "cycle": {
+  "format": "liftbuddy-v2-backup",
+  "formatVersion": 1,
+  "exportedAt": "2026-12-16T15:00:00.000Z",
+  "stores": {
+   "exercises": [
+    {
+     "id": "3da354e5-6fd0-54b7-806d-46a98f5ea2c1",
+     "name": "Incline DB Press",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false,
+     "formCheckUrl": "https://example.com/a"
+    },
+    {
+     "id": "4acb65d2-ea2f-5436-8b72-fb1dd00f69f8",
+     "name": "Flat DB / Plate Pullover",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "6f11084c-3a8f-55ce-ad5d-39bb4e5ffcf5",
+     "name": "Neutral Bar Overhead Ext.",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "86eb0d6e-a3d0-55d1-b35f-39bef7cedb5b",
+     "name": "Neutral Bar Overhead Extension",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "8cbe8db9-3bec-57fe-a0c3-34f0c2feaf77",
+     "name": "Plate Front Raise",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "bd28a43a-4bed-5434-98b8-4763a4936f74",
+     "name": "Hammer Curl",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false,
+     "formCheckUrl": ""
+    },
+    {
+     "id": "d2319a56-2f5d-55fa-af31-b2caa4949f2e",
+     "name": "Chest Press Machine",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "e411d863-1591-55fe-b512-eddb7af456f9",
+     "name": "Barbell Bench Press",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "routines": [
+    {
+     "id": "1390de14-2562-5bf4-a012-a59d570bb9a5",
+     "v1Id": "arms",
+     "name": "Arms",
+     "colorId": "purple",
+     "order": 2,
+     "slots": [
+      {
+       "id": "38fe5a0b-fed9-5525-9d0a-9c094684e93f",
+       "num": "01",
+       "label": "Long Head",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "6f11084c-3a8f-55ce-ad5d-39bb4e5ffcf5"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "6f11084c-3a8f-55ce-ad5d-39bb4e5ffcf5": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      },
+      {
+       "id": "1126564c-5258-5eab-b92a-7bcc7696b4a6",
+       "num": "",
+       "label": "Hammer Curl",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "bd28a43a-4bed-5434-98b8-4763a4936f74"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "bd28a43a-4bed-5434-98b8-4763a4936f74": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      },
+      {
+       "id": "0bf15fd8-5031-530f-9480-ce84210a05c5",
+       "num": "★",
+       "label": "Occasional Only",
+       "note": "",
+       "required": false,
+       "exerciseIds": [
+        "8cbe8db9-3bec-57fe-a0c3-34f0c2feaf77"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "8cbe8db9-3bec-57fe-a0c3-34f0c2feaf77": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      }
+     ],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "46f6566e-cc3f-511a-baae-f6c61dc007ff",
+     "v1Id": "mx9k2",
+     "name": "Legs",
+     "colorId": "blue",
+     "order": 3,
+     "slots": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "da885a8d-ca2f-5639-93f5-512256e7904c",
+     "v1Id": "chest-tri",
+     "name": "Chest / Tri",
+     "colorId": "amber",
+     "order": 1,
+     "slots": [
+      {
+       "id": "44ab5100-c270-5efe-912f-69075853440c",
+       "num": "01",
+       "label": "Press",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "e411d863-1591-55fe-b512-eddb7af456f9"
+       ],
+       "targetSets": 3,
+       "targetReps": 10,
+       "legacyTargets": {
+        "e411d863-1591-55fe-b512-eddb7af456f9": {
+         "sets": 3,
+         "reps": 10
+        }
+       }
+      },
+      {
+       "id": "461efebf-259f-59cd-a0ad-41fd54cf6f37",
+       "num": "02",
+       "label": "Triceps",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "86eb0d6e-a3d0-55d1-b35f-39bef7cedb5b"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "86eb0d6e-a3d0-55d1-b35f-39bef7cedb5b": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      }
+     ],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "ddaf0892-497a-5c8a-ad27-ffba055ce90d",
+     "v1Id": "chest",
+     "name": "Chest",
+     "colorId": "red",
+     "order": 0,
+     "slots": [
+      {
+       "id": "6fc463f0-eeae-54d6-9f55-d5cfd9968f61",
+       "num": "01",
+       "label": "Heavy Compound Press",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "e411d863-1591-55fe-b512-eddb7af456f9",
+        "d2319a56-2f5d-55fa-af31-b2caa4949f2e"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "e411d863-1591-55fe-b512-eddb7af456f9": {
+         "sets": 3,
+         "reps": 12
+        },
+        "d2319a56-2f5d-55fa-af31-b2caa4949f2e": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      },
+      {
+       "id": "bc71ddf5-c42b-595d-a48c-e28c05348ee4",
+       "num": "02",
+       "label": "Incline Press",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "3da354e5-6fd0-54b7-806d-46a98f5ea2c1"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "3da354e5-6fd0-54b7-806d-46a98f5ea2c1": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      },
+      {
+       "id": "236c0fe1-497f-55b8-9c92-0a6b9cdf46a7",
+       "num": "+",
+       "label": "Bonus — If Gas in the Tank",
+       "note": "",
+       "required": false,
+       "exerciseIds": [
+        "4acb65d2-ea2f-5436-8b72-fb1dd00f69f8"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "4acb65d2-ea2f-5436-8b72-fb1dd00f69f8": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      }
+     ],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "sequences": [
+    {
+     "id": "62dfe44b-4260-5137-b069-060a3d53a05a",
+     "v1Id": "cyc1",
+     "name": "Normal",
+     "order": 0,
+     "steps": [
+      "ddaf0892-497a-5c8a-ad27-ffba055ce90d",
+      "1390de14-2562-5bf4-a012-a59d570bb9a5",
+      "rest",
+      "none",
+      "da885a8d-ca2f-5639-93f5-512256e7904c",
+      "none",
+      "rest"
+     ],
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "seqstate": [
+    {
+     "id": "3da8128e-5152-5b20-b402-ccc7ad4506ef",
+     "sequenceId": "62dfe44b-4260-5137-b069-060a3d53a05a",
+     "pointer": 2,
+     "consumedAhead": [
+      4,
+      9
+     ],
+     "lastRolloverDate": "2026-12-15",
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "overrides": [
+    {
+     "id": "906de531-e839-519f-a92e-981ca6f504fa",
+     "date": "2026-12-23",
+     "value": "rest",
+     "v1Value": "rest",
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "b355994d-6610-5ddc-a38a-f8b5885452be",
+     "date": "2026-12-18",
+     "value": "ddaf0892-497a-5c8a-ad27-ffba055ce90d",
+     "v1Value": "chest",
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "dayrecords": [
+    {
+     "id": "31547d5e-05c4-542d-9b34-a5db617dbdf6",
+     "date": "2026-12-08",
+     "planned": "none",
+     "source": "manual",
+     "outcome": "none",
+     "v1Value": "back-deleted",
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "6c3604dc-582f-535b-ab20-f120420052e7",
+     "date": "2026-12-09",
+     "planned": "ddaf0892-497a-5c8a-ad27-ffba055ce90d",
+     "source": "manual",
+     "outcome": "none",
+     "v1Value": "chest",
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "a3112d4f-84ba-5f98-bcfa-982a8ee46097",
+     "date": "2026-12-15",
+     "planned": "1390de14-2562-5bf4-a012-a59d570bb9a5",
+     "source": "manual",
+     "outcome": "none",
+     "v1Value": "arms",
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "importedWeights": [
+    {
+     "id": "0db0a63c-5429-55bd-b801-c39bc2d396a1",
+     "exerciseId": "3da354e5-6fd0-54b7-806d-46a98f5ea2c1",
+     "exerciseName": "Incline DB Press",
+     "routineV1Id": "chest",
+     "weight": 45,
+     "raw": "45",
+     "sourceKey": "chest:Incline DB Press",
+     "sourceKind": "lastsession",
+     "origin": "migration",
+     "selectedForCarryover": true,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "2cb5d4e3-9c2d-5ecc-a004-5710ea3cb363",
+     "exerciseId": "e411d863-1591-55fe-b512-eddb7af456f9",
+     "exerciseName": "Barbell Bench Press",
+     "routineV1Id": "chest",
+     "weight": 135,
+     "raw": "135",
+     "sourceKey": "chest:Barbell Bench Press",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": true,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "373cd814-ce73-5f9b-a1d0-4f1c19a28467",
+     "exerciseId": "bd28a43a-4bed-5434-98b8-4763a4936f74",
+     "exerciseName": "Hammer Curl",
+     "routineV1Id": "arms",
+     "weight": 30,
+     "raw": "30",
+     "sourceKey": "arms:Hammer Curl",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": true,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "3a640681-0fec-5c2e-b6d3-aa92cb09570b",
+     "exerciseId": "6f11084c-3a8f-55ce-ad5d-39bb4e5ffcf5",
+     "exerciseName": "Neutral Bar Overhead Ext.",
+     "routineV1Id": "arms",
+     "weight": null,
+     "raw": "BW+10",
+     "sourceKey": "arms:Neutral Bar Overhead Ext.",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": false,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "3fa464a5-b7fd-5416-945d-a7c4d183fae9",
+     "exerciseId": "e411d863-1591-55fe-b512-eddb7af456f9",
+     "exerciseName": "Barbell Bench Press",
+     "routineV1Id": "chest-tri",
+     "weight": 145,
+     "raw": "145",
+     "sourceKey": "chest-tri:Barbell Bench Press",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": false,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "5c99551f-e500-595c-ac4f-33ed06cd2eeb",
+     "exerciseId": "d2319a56-2f5d-55fa-af31-b2caa4949f2e",
+     "exerciseName": "Chest Press Machine",
+     "routineV1Id": "chest",
+     "weight": 100,
+     "raw": "100 lb",
+     "sourceKey": "chest:Chest Press Machine",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": true,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "79368afb-b907-5ba9-a6ca-c41de5bceeb1",
+     "exerciseId": null,
+     "exerciseName": "Orphan Lift",
+     "routineV1Id": null,
+     "weight": 50,
+     "raw": "50",
+     "sourceKey": "Orphan Lift",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": false,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "bc3585bc-19a1-5ac5-9913-538ade14fa33",
+     "exerciseId": "e411d863-1591-55fe-b512-eddb7af456f9",
+     "exerciseName": "Barbell Bench Press",
+     "routineV1Id": "chest",
+     "weight": 135,
+     "raw": "135",
+     "sourceKey": "chest:Barbell Bench Press",
+     "sourceKind": "lastsession",
+     "origin": "migration",
+     "selectedForCarryover": false,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "sessions": [],
+   "entries": [],
+   "drafts": [],
+   "backups": [
+    {
+     "id": "v1-at-migration",
+     "format": "liftbuddy-backup",
+     "formatVersion": 1,
+     "source": "imported backup",
+     "at": 1797433200000,
+     "records": [
+      {
+       "key": "liftbuddy:routines",
+       "value": "[{\"id\":\"chest\",\"name\":\"Chest\",\"colorId\":\"red\",\"exercises\":[{\"name\":\"Barbell Bench Press\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"01\",\"label\":\"Heavy Compound Press\",\"note\":\"\"}},{\"name\":\"Chest Press Machine\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"01\",\"label\":\"Heavy Compound Press\",\"note\":\"\"}},{\"name\":\"Incline DB Press\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"02\",\"label\":\"Incline Press\",\"note\":\"\"}},{\"name\":\"Flat DB / Plate Pullover\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"+\",\"label\":\"Bonus — If Gas in the Tank\",\"note\":\"\"}}]},{\"id\":\"chest-tri\",\"name\":\"Chest / Tri\",\"colorId\":\"amber\",\"exercises\":[{\"name\":\"Barbell Bench Press\",\"sets\":3,\"reps\":10,\"group\":{\"num\":\"01\",\"label\":\"Press\",\"note\":\"\"}},{\"name\":\"Neutral Bar Overhead Extension\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"02\",\"label\":\"Triceps\",\"note\":\"\"}}]},{\"id\":\"arms\",\"name\":\"Arms\",\"colorId\":\"purple\",\"exercises\":[{\"name\":\"Neutral Bar Overhead Ext.\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"01\",\"label\":\"Long Head\",\"note\":\"\"}},{\"name\":\"Hammer Curl\",\"sets\":3,\"reps\":12,\"group\":null},{\"name\":\"Plate Front Raise\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"★\",\"label\":\"Occasional Only\",\"note\":\"\"}}]},{\"id\":\"mx9k2\",\"name\":\"Legs\",\"colorId\":\"blue\",\"exercises\":[]}]"
+      },
+      {
+       "key": "liftbuddy:cycles",
+       "value": "[{\"id\":\"cyc1\",\"name\":\"Normal\",\"days\":{\"1\":\"chest\",\"2\":\"arms\",\"3\":\"rest\",\"4\":\"deleted-routine\",\"5\":\"chest-tri\",\"6\":null,\"7\":\"rest\"}}]"
+      },
+      {
+       "key": "liftbuddy:settings",
+       "value": "{\"cycleMode\":true,\"defaultCycleId\":\"cyc1\"}"
+      },
+      {
+       "key": "liftbuddy:weights",
+       "value": "{\"chest:Barbell Bench Press\":\"135\",\"chest-tri:Barbell Bench Press\":\"145\",\"chest:Chest Press Machine\":\"100 lb\",\"arms:Hammer Curl\":\"30\",\"arms:Neutral Bar Overhead Ext.\":\"BW+10\",\"Orphan Lift\":\"50\"}"
+      },
+      {
+       "key": "liftbuddy:lastsession",
+       "value": "{\"chest:Barbell Bench Press\":\"135\",\"chest:Incline DB Press\":\"45\"}"
+      },
+      {
+       "key": "liftbuddy:formchecks",
+       "value": "{\"Incline DB Press\":\"https://example.com/a\",\"Hammer Curl\":\"\",\"Removed Exercise\":\"https://example.com/z\"}"
+      },
+      {
+       "key": "liftbuddy:week:2026-12-07",
+       "value": "{\"2026-12-08\":\"back-deleted\",\"2026-12-09\":\"chest\"}"
+      },
+      {
+       "key": "liftbuddy:week:2026-12-14",
+       "value": "{\"2026-12-15\":\"arms\",\"2026-12-18\":\"chest\"}"
+      },
+      {
+       "key": "liftbuddy:week:2026-12-21",
+       "value": "{\"2026-12-23\":\"rest\"}"
+      },
+      {
+       "key": "unrelated-key",
+       "value": "x"
+      }
+     ]
+    }
+   ],
+   "meta": {
+    "schemaVersion": 2,
+    "migratedFrom": {
+     "database": "liftbuddy-db",
+     "at": 1797433200000,
+     "sourceRecords": 10
+    },
+    "unmatchedFormChecks": {
+     "Removed Exercise": "https://example.com/z"
+    },
+    "v1Settings": {
+     "cycleMode": true,
+     "defaultCycleId": "cyc1"
+    },
+    "source": "imported backup"
+   }
+  }
+ },
+ "noCycle": {
+  "format": "liftbuddy-v2-backup",
+  "formatVersion": 1,
+  "exportedAt": "2026-12-16T15:00:00.000Z",
+  "stores": {
+   "exercises": [
+    {
+     "id": "3da354e5-6fd0-54b7-806d-46a98f5ea2c1",
+     "name": "Incline DB Press",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false,
+     "formCheckUrl": "https://example.com/a"
+    },
+    {
+     "id": "4acb65d2-ea2f-5436-8b72-fb1dd00f69f8",
+     "name": "Flat DB / Plate Pullover",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "6f11084c-3a8f-55ce-ad5d-39bb4e5ffcf5",
+     "name": "Neutral Bar Overhead Ext.",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "86eb0d6e-a3d0-55d1-b35f-39bef7cedb5b",
+     "name": "Neutral Bar Overhead Extension",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "8cbe8db9-3bec-57fe-a0c3-34f0c2feaf77",
+     "name": "Plate Front Raise",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "bd28a43a-4bed-5434-98b8-4763a4936f74",
+     "name": "Hammer Curl",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false,
+     "formCheckUrl": ""
+    },
+    {
+     "id": "d2319a56-2f5d-55fa-af31-b2caa4949f2e",
+     "name": "Chest Press Machine",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "e411d863-1591-55fe-b512-eddb7af456f9",
+     "name": "Barbell Bench Press",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "routines": [
+    {
+     "id": "1390de14-2562-5bf4-a012-a59d570bb9a5",
+     "v1Id": "arms",
+     "name": "Arms",
+     "colorId": "purple",
+     "order": 2,
+     "slots": [
+      {
+       "id": "38fe5a0b-fed9-5525-9d0a-9c094684e93f",
+       "num": "01",
+       "label": "Long Head",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "6f11084c-3a8f-55ce-ad5d-39bb4e5ffcf5"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "6f11084c-3a8f-55ce-ad5d-39bb4e5ffcf5": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      },
+      {
+       "id": "1126564c-5258-5eab-b92a-7bcc7696b4a6",
+       "num": "",
+       "label": "Hammer Curl",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "bd28a43a-4bed-5434-98b8-4763a4936f74"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "bd28a43a-4bed-5434-98b8-4763a4936f74": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      },
+      {
+       "id": "0bf15fd8-5031-530f-9480-ce84210a05c5",
+       "num": "★",
+       "label": "Occasional Only",
+       "note": "",
+       "required": false,
+       "exerciseIds": [
+        "8cbe8db9-3bec-57fe-a0c3-34f0c2feaf77"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "8cbe8db9-3bec-57fe-a0c3-34f0c2feaf77": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      }
+     ],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "46f6566e-cc3f-511a-baae-f6c61dc007ff",
+     "v1Id": "mx9k2",
+     "name": "Legs",
+     "colorId": "blue",
+     "order": 3,
+     "slots": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "da885a8d-ca2f-5639-93f5-512256e7904c",
+     "v1Id": "chest-tri",
+     "name": "Chest / Tri",
+     "colorId": "amber",
+     "order": 1,
+     "slots": [
+      {
+       "id": "44ab5100-c270-5efe-912f-69075853440c",
+       "num": "01",
+       "label": "Press",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "e411d863-1591-55fe-b512-eddb7af456f9"
+       ],
+       "targetSets": 3,
+       "targetReps": 10,
+       "legacyTargets": {
+        "e411d863-1591-55fe-b512-eddb7af456f9": {
+         "sets": 3,
+         "reps": 10
+        }
+       }
+      },
+      {
+       "id": "461efebf-259f-59cd-a0ad-41fd54cf6f37",
+       "num": "02",
+       "label": "Triceps",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "86eb0d6e-a3d0-55d1-b35f-39bef7cedb5b"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "86eb0d6e-a3d0-55d1-b35f-39bef7cedb5b": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      }
+     ],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "ddaf0892-497a-5c8a-ad27-ffba055ce90d",
+     "v1Id": "chest",
+     "name": "Chest",
+     "colorId": "red",
+     "order": 0,
+     "slots": [
+      {
+       "id": "6fc463f0-eeae-54d6-9f55-d5cfd9968f61",
+       "num": "01",
+       "label": "Heavy Compound Press",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "e411d863-1591-55fe-b512-eddb7af456f9",
+        "d2319a56-2f5d-55fa-af31-b2caa4949f2e"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "e411d863-1591-55fe-b512-eddb7af456f9": {
+         "sets": 3,
+         "reps": 12
+        },
+        "d2319a56-2f5d-55fa-af31-b2caa4949f2e": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      },
+      {
+       "id": "bc71ddf5-c42b-595d-a48c-e28c05348ee4",
+       "num": "02",
+       "label": "Incline Press",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "3da354e5-6fd0-54b7-806d-46a98f5ea2c1"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "3da354e5-6fd0-54b7-806d-46a98f5ea2c1": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      },
+      {
+       "id": "236c0fe1-497f-55b8-9c92-0a6b9cdf46a7",
+       "num": "+",
+       "label": "Bonus — If Gas in the Tank",
+       "note": "",
+       "required": false,
+       "exerciseIds": [
+        "4acb65d2-ea2f-5436-8b72-fb1dd00f69f8"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "4acb65d2-ea2f-5436-8b72-fb1dd00f69f8": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      }
+     ],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "sequences": [
+    {
+     "id": "62dfe44b-4260-5137-b069-060a3d53a05a",
+     "v1Id": "cyc1",
+     "name": "Normal",
+     "order": 0,
+     "steps": [
+      "ddaf0892-497a-5c8a-ad27-ffba055ce90d",
+      "1390de14-2562-5bf4-a012-a59d570bb9a5",
+      "rest",
+      "none",
+      "da885a8d-ca2f-5639-93f5-512256e7904c",
+      "none",
+      "rest"
+     ],
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "seqstate": [],
+   "overrides": [
+    {
+     "id": "906de531-e839-519f-a92e-981ca6f504fa",
+     "date": "2026-12-23",
+     "value": "rest",
+     "v1Value": "rest",
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "b355994d-6610-5ddc-a38a-f8b5885452be",
+     "date": "2026-12-18",
+     "value": "ddaf0892-497a-5c8a-ad27-ffba055ce90d",
+     "v1Value": "chest",
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "dayrecords": [
+    {
+     "id": "31547d5e-05c4-542d-9b34-a5db617dbdf6",
+     "date": "2026-12-08",
+     "planned": "none",
+     "source": "manual",
+     "outcome": "none",
+     "v1Value": "back-deleted",
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "6c3604dc-582f-535b-ab20-f120420052e7",
+     "date": "2026-12-09",
+     "planned": "ddaf0892-497a-5c8a-ad27-ffba055ce90d",
+     "source": "manual",
+     "outcome": "none",
+     "v1Value": "chest",
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "a3112d4f-84ba-5f98-bcfa-982a8ee46097",
+     "date": "2026-12-15",
+     "planned": "1390de14-2562-5bf4-a012-a59d570bb9a5",
+     "source": "manual",
+     "outcome": "none",
+     "v1Value": "arms",
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "importedWeights": [
+    {
+     "id": "0db0a63c-5429-55bd-b801-c39bc2d396a1",
+     "exerciseId": "3da354e5-6fd0-54b7-806d-46a98f5ea2c1",
+     "exerciseName": "Incline DB Press",
+     "routineV1Id": "chest",
+     "weight": 45,
+     "raw": "45",
+     "sourceKey": "chest:Incline DB Press",
+     "sourceKind": "lastsession",
+     "origin": "migration",
+     "selectedForCarryover": true,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "2cb5d4e3-9c2d-5ecc-a004-5710ea3cb363",
+     "exerciseId": "e411d863-1591-55fe-b512-eddb7af456f9",
+     "exerciseName": "Barbell Bench Press",
+     "routineV1Id": "chest",
+     "weight": 135,
+     "raw": "135",
+     "sourceKey": "chest:Barbell Bench Press",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": true,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "373cd814-ce73-5f9b-a1d0-4f1c19a28467",
+     "exerciseId": "bd28a43a-4bed-5434-98b8-4763a4936f74",
+     "exerciseName": "Hammer Curl",
+     "routineV1Id": "arms",
+     "weight": 30,
+     "raw": "30",
+     "sourceKey": "arms:Hammer Curl",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": true,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "3a640681-0fec-5c2e-b6d3-aa92cb09570b",
+     "exerciseId": "6f11084c-3a8f-55ce-ad5d-39bb4e5ffcf5",
+     "exerciseName": "Neutral Bar Overhead Ext.",
+     "routineV1Id": "arms",
+     "weight": null,
+     "raw": "BW+10",
+     "sourceKey": "arms:Neutral Bar Overhead Ext.",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": false,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "3fa464a5-b7fd-5416-945d-a7c4d183fae9",
+     "exerciseId": "e411d863-1591-55fe-b512-eddb7af456f9",
+     "exerciseName": "Barbell Bench Press",
+     "routineV1Id": "chest-tri",
+     "weight": 145,
+     "raw": "145",
+     "sourceKey": "chest-tri:Barbell Bench Press",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": false,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "5c99551f-e500-595c-ac4f-33ed06cd2eeb",
+     "exerciseId": "d2319a56-2f5d-55fa-af31-b2caa4949f2e",
+     "exerciseName": "Chest Press Machine",
+     "routineV1Id": "chest",
+     "weight": 100,
+     "raw": "100 lb",
+     "sourceKey": "chest:Chest Press Machine",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": true,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "79368afb-b907-5ba9-a6ca-c41de5bceeb1",
+     "exerciseId": null,
+     "exerciseName": "Orphan Lift",
+     "routineV1Id": null,
+     "weight": 50,
+     "raw": "50",
+     "sourceKey": "Orphan Lift",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": false,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "bc3585bc-19a1-5ac5-9913-538ade14fa33",
+     "exerciseId": "e411d863-1591-55fe-b512-eddb7af456f9",
+     "exerciseName": "Barbell Bench Press",
+     "routineV1Id": "chest",
+     "weight": 135,
+     "raw": "135",
+     "sourceKey": "chest:Barbell Bench Press",
+     "sourceKind": "lastsession",
+     "origin": "migration",
+     "selectedForCarryover": false,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "sessions": [],
+   "entries": [],
+   "drafts": [],
+   "backups": [
+    {
+     "id": "v1-at-migration",
+     "format": "liftbuddy-backup",
+     "formatVersion": 1,
+     "source": "imported backup",
+     "at": 1797433200000,
+     "records": [
+      {
+       "key": "liftbuddy:routines",
+       "value": "[{\"id\":\"chest\",\"name\":\"Chest\",\"colorId\":\"red\",\"exercises\":[{\"name\":\"Barbell Bench Press\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"01\",\"label\":\"Heavy Compound Press\",\"note\":\"\"}},{\"name\":\"Chest Press Machine\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"01\",\"label\":\"Heavy Compound Press\",\"note\":\"\"}},{\"name\":\"Incline DB Press\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"02\",\"label\":\"Incline Press\",\"note\":\"\"}},{\"name\":\"Flat DB / Plate Pullover\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"+\",\"label\":\"Bonus — If Gas in the Tank\",\"note\":\"\"}}]},{\"id\":\"chest-tri\",\"name\":\"Chest / Tri\",\"colorId\":\"amber\",\"exercises\":[{\"name\":\"Barbell Bench Press\",\"sets\":3,\"reps\":10,\"group\":{\"num\":\"01\",\"label\":\"Press\",\"note\":\"\"}},{\"name\":\"Neutral Bar Overhead Extension\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"02\",\"label\":\"Triceps\",\"note\":\"\"}}]},{\"id\":\"arms\",\"name\":\"Arms\",\"colorId\":\"purple\",\"exercises\":[{\"name\":\"Neutral Bar Overhead Ext.\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"01\",\"label\":\"Long Head\",\"note\":\"\"}},{\"name\":\"Hammer Curl\",\"sets\":3,\"reps\":12,\"group\":null},{\"name\":\"Plate Front Raise\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"★\",\"label\":\"Occasional Only\",\"note\":\"\"}}]},{\"id\":\"mx9k2\",\"name\":\"Legs\",\"colorId\":\"blue\",\"exercises\":[]}]"
+      },
+      {
+       "key": "liftbuddy:cycles",
+       "value": "[{\"id\":\"cyc1\",\"name\":\"Normal\",\"days\":{\"1\":\"chest\",\"2\":\"arms\",\"3\":\"rest\",\"4\":\"deleted-routine\",\"5\":\"chest-tri\",\"6\":null,\"7\":\"rest\"}}]"
+      },
+      {
+       "key": "liftbuddy:settings",
+       "value": "{\"cycleMode\":false,\"defaultCycleId\":\"cyc1\"}"
+      },
+      {
+       "key": "liftbuddy:weights",
+       "value": "{\"chest:Barbell Bench Press\":\"135\",\"chest-tri:Barbell Bench Press\":\"145\",\"chest:Chest Press Machine\":\"100 lb\",\"arms:Hammer Curl\":\"30\",\"arms:Neutral Bar Overhead Ext.\":\"BW+10\",\"Orphan Lift\":\"50\"}"
+      },
+      {
+       "key": "liftbuddy:lastsession",
+       "value": "{\"chest:Barbell Bench Press\":\"135\",\"chest:Incline DB Press\":\"45\"}"
+      },
+      {
+       "key": "liftbuddy:formchecks",
+       "value": "{\"Incline DB Press\":\"https://example.com/a\",\"Hammer Curl\":\"\",\"Removed Exercise\":\"https://example.com/z\"}"
+      },
+      {
+       "key": "liftbuddy:week:2026-12-07",
+       "value": "{\"2026-12-08\":\"back-deleted\",\"2026-12-09\":\"chest\"}"
+      },
+      {
+       "key": "liftbuddy:week:2026-12-14",
+       "value": "{\"2026-12-15\":\"arms\",\"2026-12-18\":\"chest\"}"
+      },
+      {
+       "key": "liftbuddy:week:2026-12-21",
+       "value": "{\"2026-12-23\":\"rest\"}"
+      },
+      {
+       "key": "unrelated-key",
+       "value": "x"
+      }
+     ]
+    }
+   ],
+   "meta": {
+    "schemaVersion": 2,
+    "migratedFrom": {
+     "database": "liftbuddy-db",
+     "at": 1797433200000,
+     "sourceRecords": 10
+    },
+    "unmatchedFormChecks": {
+     "Removed Exercise": "https://example.com/z"
+    },
+    "v1Settings": {
+     "cycleMode": false,
+     "defaultCycleId": "cyc1"
+    },
+    "source": "imported backup"
+   }
+  }
+ },
+ "noCycleNoPins": {
+  "format": "liftbuddy-v2-backup",
+  "formatVersion": 1,
+  "exportedAt": "2026-12-16T15:00:00.000Z",
+  "stores": {
+   "exercises": [
+    {
+     "id": "3da354e5-6fd0-54b7-806d-46a98f5ea2c1",
+     "name": "Incline DB Press",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false,
+     "formCheckUrl": "https://example.com/a"
+    },
+    {
+     "id": "4acb65d2-ea2f-5436-8b72-fb1dd00f69f8",
+     "name": "Flat DB / Plate Pullover",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "6f11084c-3a8f-55ce-ad5d-39bb4e5ffcf5",
+     "name": "Neutral Bar Overhead Ext.",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "86eb0d6e-a3d0-55d1-b35f-39bef7cedb5b",
+     "name": "Neutral Bar Overhead Extension",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "8cbe8db9-3bec-57fe-a0c3-34f0c2feaf77",
+     "name": "Plate Front Raise",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "bd28a43a-4bed-5434-98b8-4763a4936f74",
+     "name": "Hammer Curl",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false,
+     "formCheckUrl": ""
+    },
+    {
+     "id": "d2319a56-2f5d-55fa-af31-b2caa4949f2e",
+     "name": "Chest Press Machine",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "e411d863-1591-55fe-b512-eddb7af456f9",
+     "name": "Barbell Bench Press",
+     "aliases": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "routines": [
+    {
+     "id": "1390de14-2562-5bf4-a012-a59d570bb9a5",
+     "v1Id": "arms",
+     "name": "Arms",
+     "colorId": "purple",
+     "order": 2,
+     "slots": [
+      {
+       "id": "38fe5a0b-fed9-5525-9d0a-9c094684e93f",
+       "num": "01",
+       "label": "Long Head",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "6f11084c-3a8f-55ce-ad5d-39bb4e5ffcf5"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "6f11084c-3a8f-55ce-ad5d-39bb4e5ffcf5": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      },
+      {
+       "id": "1126564c-5258-5eab-b92a-7bcc7696b4a6",
+       "num": "",
+       "label": "Hammer Curl",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "bd28a43a-4bed-5434-98b8-4763a4936f74"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "bd28a43a-4bed-5434-98b8-4763a4936f74": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      },
+      {
+       "id": "0bf15fd8-5031-530f-9480-ce84210a05c5",
+       "num": "★",
+       "label": "Occasional Only",
+       "note": "",
+       "required": false,
+       "exerciseIds": [
+        "8cbe8db9-3bec-57fe-a0c3-34f0c2feaf77"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "8cbe8db9-3bec-57fe-a0c3-34f0c2feaf77": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      }
+     ],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "46f6566e-cc3f-511a-baae-f6c61dc007ff",
+     "v1Id": "mx9k2",
+     "name": "Legs",
+     "colorId": "blue",
+     "order": 3,
+     "slots": [],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "da885a8d-ca2f-5639-93f5-512256e7904c",
+     "v1Id": "chest-tri",
+     "name": "Chest / Tri",
+     "colorId": "amber",
+     "order": 1,
+     "slots": [
+      {
+       "id": "44ab5100-c270-5efe-912f-69075853440c",
+       "num": "01",
+       "label": "Press",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "e411d863-1591-55fe-b512-eddb7af456f9"
+       ],
+       "targetSets": 3,
+       "targetReps": 10,
+       "legacyTargets": {
+        "e411d863-1591-55fe-b512-eddb7af456f9": {
+         "sets": 3,
+         "reps": 10
+        }
+       }
+      },
+      {
+       "id": "461efebf-259f-59cd-a0ad-41fd54cf6f37",
+       "num": "02",
+       "label": "Triceps",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "86eb0d6e-a3d0-55d1-b35f-39bef7cedb5b"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "86eb0d6e-a3d0-55d1-b35f-39bef7cedb5b": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      }
+     ],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "ddaf0892-497a-5c8a-ad27-ffba055ce90d",
+     "v1Id": "chest",
+     "name": "Chest",
+     "colorId": "red",
+     "order": 0,
+     "slots": [
+      {
+       "id": "6fc463f0-eeae-54d6-9f55-d5cfd9968f61",
+       "num": "01",
+       "label": "Heavy Compound Press",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "e411d863-1591-55fe-b512-eddb7af456f9",
+        "d2319a56-2f5d-55fa-af31-b2caa4949f2e"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "e411d863-1591-55fe-b512-eddb7af456f9": {
+         "sets": 3,
+         "reps": 12
+        },
+        "d2319a56-2f5d-55fa-af31-b2caa4949f2e": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      },
+      {
+       "id": "bc71ddf5-c42b-595d-a48c-e28c05348ee4",
+       "num": "02",
+       "label": "Incline Press",
+       "note": "",
+       "required": true,
+       "exerciseIds": [
+        "3da354e5-6fd0-54b7-806d-46a98f5ea2c1"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "3da354e5-6fd0-54b7-806d-46a98f5ea2c1": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      },
+      {
+       "id": "236c0fe1-497f-55b8-9c92-0a6b9cdf46a7",
+       "num": "+",
+       "label": "Bonus — If Gas in the Tank",
+       "note": "",
+       "required": false,
+       "exerciseIds": [
+        "4acb65d2-ea2f-5436-8b72-fb1dd00f69f8"
+       ],
+       "targetSets": 3,
+       "targetReps": 12,
+       "legacyTargets": {
+        "4acb65d2-ea2f-5436-8b72-fb1dd00f69f8": {
+         "sets": 3,
+         "reps": 12
+        }
+       }
+      }
+     ],
+     "archived": false,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "sequences": [
+    {
+     "id": "62dfe44b-4260-5137-b069-060a3d53a05a",
+     "v1Id": "cyc1",
+     "name": "Normal",
+     "order": 0,
+     "steps": [
+      "ddaf0892-497a-5c8a-ad27-ffba055ce90d",
+      "1390de14-2562-5bf4-a012-a59d570bb9a5",
+      "rest",
+      "none",
+      "da885a8d-ca2f-5639-93f5-512256e7904c",
+      "none",
+      "rest"
+     ],
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "seqstate": [],
+   "overrides": [],
+   "dayrecords": [],
+   "importedWeights": [
+    {
+     "id": "0db0a63c-5429-55bd-b801-c39bc2d396a1",
+     "exerciseId": "3da354e5-6fd0-54b7-806d-46a98f5ea2c1",
+     "exerciseName": "Incline DB Press",
+     "routineV1Id": "chest",
+     "weight": 45,
+     "raw": "45",
+     "sourceKey": "chest:Incline DB Press",
+     "sourceKind": "lastsession",
+     "origin": "migration",
+     "selectedForCarryover": true,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "2cb5d4e3-9c2d-5ecc-a004-5710ea3cb363",
+     "exerciseId": "e411d863-1591-55fe-b512-eddb7af456f9",
+     "exerciseName": "Barbell Bench Press",
+     "routineV1Id": "chest",
+     "weight": 135,
+     "raw": "135",
+     "sourceKey": "chest:Barbell Bench Press",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": true,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "373cd814-ce73-5f9b-a1d0-4f1c19a28467",
+     "exerciseId": "bd28a43a-4bed-5434-98b8-4763a4936f74",
+     "exerciseName": "Hammer Curl",
+     "routineV1Id": "arms",
+     "weight": 30,
+     "raw": "30",
+     "sourceKey": "arms:Hammer Curl",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": true,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "3a640681-0fec-5c2e-b6d3-aa92cb09570b",
+     "exerciseId": "6f11084c-3a8f-55ce-ad5d-39bb4e5ffcf5",
+     "exerciseName": "Neutral Bar Overhead Ext.",
+     "routineV1Id": "arms",
+     "weight": null,
+     "raw": "BW+10",
+     "sourceKey": "arms:Neutral Bar Overhead Ext.",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": false,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "3fa464a5-b7fd-5416-945d-a7c4d183fae9",
+     "exerciseId": "e411d863-1591-55fe-b512-eddb7af456f9",
+     "exerciseName": "Barbell Bench Press",
+     "routineV1Id": "chest-tri",
+     "weight": 145,
+     "raw": "145",
+     "sourceKey": "chest-tri:Barbell Bench Press",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": false,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "5c99551f-e500-595c-ac4f-33ed06cd2eeb",
+     "exerciseId": "d2319a56-2f5d-55fa-af31-b2caa4949f2e",
+     "exerciseName": "Chest Press Machine",
+     "routineV1Id": "chest",
+     "weight": 100,
+     "raw": "100 lb",
+     "sourceKey": "chest:Chest Press Machine",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": true,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "79368afb-b907-5ba9-a6ca-c41de5bceeb1",
+     "exerciseId": null,
+     "exerciseName": "Orphan Lift",
+     "routineV1Id": null,
+     "weight": 50,
+     "raw": "50",
+     "sourceKey": "Orphan Lift",
+     "sourceKind": "weights",
+     "origin": "migration",
+     "selectedForCarryover": false,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    },
+    {
+     "id": "bc3585bc-19a1-5ac5-9913-538ade14fa33",
+     "exerciseId": "e411d863-1591-55fe-b512-eddb7af456f9",
+     "exerciseName": "Barbell Bench Press",
+     "routineV1Id": "chest",
+     "weight": 135,
+     "raw": "135",
+     "sourceKey": "chest:Barbell Bench Press",
+     "sourceKind": "lastsession",
+     "origin": "migration",
+     "selectedForCarryover": false,
+     "importedAt": 1797433200000,
+     "updatedAt": 1797433200000,
+     "deleted": false
+    }
+   ],
+   "sessions": [],
+   "entries": [],
+   "drafts": [],
+   "backups": [
+    {
+     "id": "v1-at-migration",
+     "format": "liftbuddy-backup",
+     "formatVersion": 1,
+     "source": "imported backup",
+     "at": 1797433200000,
+     "records": [
+      {
+       "key": "liftbuddy:routines",
+       "value": "[{\"id\":\"chest\",\"name\":\"Chest\",\"colorId\":\"red\",\"exercises\":[{\"name\":\"Barbell Bench Press\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"01\",\"label\":\"Heavy Compound Press\",\"note\":\"\"}},{\"name\":\"Chest Press Machine\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"01\",\"label\":\"Heavy Compound Press\",\"note\":\"\"}},{\"name\":\"Incline DB Press\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"02\",\"label\":\"Incline Press\",\"note\":\"\"}},{\"name\":\"Flat DB / Plate Pullover\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"+\",\"label\":\"Bonus — If Gas in the Tank\",\"note\":\"\"}}]},{\"id\":\"chest-tri\",\"name\":\"Chest / Tri\",\"colorId\":\"amber\",\"exercises\":[{\"name\":\"Barbell Bench Press\",\"sets\":3,\"reps\":10,\"group\":{\"num\":\"01\",\"label\":\"Press\",\"note\":\"\"}},{\"name\":\"Neutral Bar Overhead Extension\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"02\",\"label\":\"Triceps\",\"note\":\"\"}}]},{\"id\":\"arms\",\"name\":\"Arms\",\"colorId\":\"purple\",\"exercises\":[{\"name\":\"Neutral Bar Overhead Ext.\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"01\",\"label\":\"Long Head\",\"note\":\"\"}},{\"name\":\"Hammer Curl\",\"sets\":3,\"reps\":12,\"group\":null},{\"name\":\"Plate Front Raise\",\"sets\":3,\"reps\":12,\"group\":{\"num\":\"★\",\"label\":\"Occasional Only\",\"note\":\"\"}}]},{\"id\":\"mx9k2\",\"name\":\"Legs\",\"colorId\":\"blue\",\"exercises\":[]}]"
+      },
+      {
+       "key": "liftbuddy:cycles",
+       "value": "[{\"id\":\"cyc1\",\"name\":\"Normal\",\"days\":{\"1\":\"chest\",\"2\":\"arms\",\"3\":\"rest\",\"4\":\"deleted-routine\",\"5\":\"chest-tri\",\"6\":null,\"7\":\"rest\"}}]"
+      },
+      {
+       "key": "liftbuddy:settings",
+       "value": "{\"cycleMode\":true,\"defaultCycleId\":\"gone\"}"
+      },
+      {
+       "key": "liftbuddy:weights",
+       "value": "{\"chest:Barbell Bench Press\":\"135\",\"chest-tri:Barbell Bench Press\":\"145\",\"chest:Chest Press Machine\":\"100 lb\",\"arms:Hammer Curl\":\"30\",\"arms:Neutral Bar Overhead Ext.\":\"BW+10\",\"Orphan Lift\":\"50\"}"
+      },
+      {
+       "key": "liftbuddy:lastsession",
+       "value": "{\"chest:Barbell Bench Press\":\"135\",\"chest:Incline DB Press\":\"45\"}"
+      },
+      {
+       "key": "liftbuddy:formchecks",
+       "value": "{\"Incline DB Press\":\"https://example.com/a\",\"Hammer Curl\":\"\",\"Removed Exercise\":\"https://example.com/z\"}"
+      },
+      {
+       "key": "unrelated-key",
+       "value": "x"
+      }
+     ]
+    }
+   ],
+   "meta": {
+    "schemaVersion": 2,
+    "migratedFrom": {
+     "database": "liftbuddy-db",
+     "at": 1797433200000,
+     "sourceRecords": 7
+    },
+    "unmatchedFormChecks": {
+     "Removed Exercise": "https://example.com/z"
+    },
+    "v1Settings": {
+     "cycleMode": true,
+     "defaultCycleId": "gone"
+    },
+    "source": "imported backup"
+   }
+  }
+ }
+}

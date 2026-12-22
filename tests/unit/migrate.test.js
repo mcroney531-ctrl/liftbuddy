@@ -125,7 +125,7 @@ test('cycle mode off: no active sequence; overrides only', async () => {
   const f = v1Fixture();
   const kv = { ...f.kv, 'liftbuddy:settings': JSON.stringify({ cycleMode: false, defaultCycleId: 'cyc1' }) };
   const m = await run(kv, f.today);
-  assert.equal(m.records.seqstate.length, 0);
+  assert.deepEqual(m.records.seqstate.map(x => x.sequenceId), [null]); // schema 3: always one record, here with no active plan
   assert.equal(m.records.sequences.length, 1);
   assert.ok(m.ok);
 });

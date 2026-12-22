@@ -1,7 +1,8 @@
 // LiftBuddy v2 — Phase 2 foundation shell.
 // Not the v2 app yet: a debug/migration screen that proves the data layer on the
 // phone (IMPLEMENTATION_ROADMAP Phase 2). Week/Day are built in Phase 3.
-import { openV2, inspectV2, loadAll, readV1, parseV1Backup, writeScratch, readScratch, commitMigration, exportV2, clearIfMatches, parseV2Backup, importV2, DbError } from './db.js';
+import { openV2, inspectV2, loadAll, readV1, parseV1Backup, writeScratch, readScratch, commitMigration, exportV2, exportV2Raw, clearIfMatches, parseV2Backup, importV2, ensureDevice, setFence, setOnBlocked, DbError } from './db.js';
+import { browserFence } from './fence-env.js';
 import { migrateV1 } from './migrate/v1-to-v2.js';
 import { toKey } from './model/dates.js';
 import { html, raw } from './ui/html.js';
@@ -35,16 +36,60 @@ async function recoveryV1() {
     records: Object.entries(v1.kv).map(([key, value]) => ({ key, value })) });
 }
 async function recoveryV2() {
-  download(`liftbuddy-RECOVERY-v2-raw-${stamp()}.json`, { ...(await exportV2()), recovery: true });
+  download(`liftbuddy-RECOVERY-v2-raw-${stamp()}.json`, { ...(await exportV2Raw()), recovery: true });
+}
+
+/* ---------- the writer fence (ROLLBACK_SPEC §2.1): boot only continues in a tab that may save ---------- */
+const READ_ONLY = {
+  checking: ['Checking for updates…', 'You can save as soon as this finishes.'],
+  waiting: ['LiftBuddy is still open in another tab or window', 'Close it to continue. Nothing can be saved here until then.'],
+  'needs-online': ['Connect to the internet once', 'This version needs to check in before it can save on this device. It continues by itself when you\'re online.'],
+  obsolete: ['LiftBuddy was updated. Reload.', 'This tab has an older version, so it can\'t save anymore.'],
+  updated: ['LiftBuddy was updated. Reload.', 'A newer version is running in another tab, so this one can\'t save anymore.'],
+  finishing: ['Finishing up…', 'Saving what was in progress.'],
+  paused: ['Paused', 'Reload to continue.'],
+  unavailable: ['LiftBuddy can\'t save in this browser', 'It can\'t make sure only one version is saving. Your data hasn\'t been changed.'],
+};
+let slowCheck = 0;
+function fenceState(state, detail) {
+  clearTimeout(slowCheck);
+  $('saving').textContent = fence.isWriter() ? 'saving on' : 'saving off';
+  $('saving').dataset.state = state;
+  if (state === 'writer') return boot().catch(e => errorCard('Startup failed', e.message));
+  if (state === 'save-failed') { boot().catch(() => {}); return errorCard('Unsaved work couldn\'t be saved', `${detail && detail.message || detail}. This tab stays open until it can be.`); }
+  if (state === 'checking') { slowCheck = setTimeout(() => readOnly(state), 600); return; } // normally instant: don't flash it
+  readOnly(state, detail);
+}
+// What's already saved stays visible; nothing that writes is offered.
+async function readOnly(state, detail) {
+  const [title, text] = READ_ONLY[state];
+  if (preview) { sourceGen++; preview = null; importing = 0; } // a pending preview can't be committed from here
+  const notice = html`<div class="card error" role="alert" id="readOnly" data-state="${state}"><b>${title}</b><div class="sub">${text}</div>
+    ${detail ? html`<div class="sub">${detail.message || String(detail)}</div>` : ''}
+    ${['obsolete', 'updated', 'paused'].includes(state) ? html`<button class="btn primary" id="reloadBtn">Reload</button>` : ''}
+    ${state === 'unavailable' ? html`<button class="btn" id="rawV2">⬇ Recovery copy of v2 data (raw)</button><button class="btn" id="rawV1">⬇ Recovery copy of v1 data (raw)</button>` : ''}</div>`;
+  const still = () => fence.state === state;
+  let drawn = false;
+  try { drawn = (await inspectV2()).state === 'migrated' && still() && await renderData({ notice, still }); } catch {} // no readable data here: the notice alone
+  if (!still()) return;
+  if (!drawn) show(notice);
+  if ($('reloadBtn')) $('reloadBtn').onclick = () => location.reload();
+  if ($('rawV2')) $('rawV2').onclick = () => recoveryV2().catch(err => errorCard('Could not read v2 data', err.message));
+  if ($('rawV1')) $('rawV1').onclick = () => recoveryV1().catch(err => errorCard('Could not read v1 data', err.message));
 }
 
 /* ---------- boot: route on what storage actually holds ---------- */
 async function boot() {
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   let st;
-  try { await openV2(); st = await inspectV2(); }
-  catch (e) { return safeMode('v2 storage couldn\'t be opened', e); }
+  try { await openV2(); st = await inspectV2(); if (st.state === 'migrated') await ensureDevice(); }
+  catch (e) {
+    if (e.kind === 'not-writer') return; // this tab was asked to stop meanwhile; its notice is already showing
+    return safeMode(e.kind === 'upgrade' ? 'your data couldn\'t be updated for this version' : e.kind === 'unsupported' ? 'this data needs a newer version' : 'v2 storage couldn\'t be opened', e);
+  }
   if (st.state === 'migrated') return renderData();
+  if (st.state === 'unsupported') return safeMode('this data needs a newer version', new Error('This device\'s data was saved by a newer version of LiftBuddy. Reload to update'));
+  if (st.state === 'inconsistent' && st.counts.meta) return safeMode('the v2 migration record is damaged', new Error(st.problems.join('; ')));
   if (st.state === 'inconsistent') return safeMode('v2 storage holds records but no migration record',
     new Error(`Found ${Object.entries(st.counts).filter(([n, c]) => c && n !== 'import_v1').map(([n, c]) => `${c} ${n}`).join(', ')}. The app won't migrate or restore over them`));
   if (st.scratch) { // an import that was started but not committed
@@ -221,15 +266,16 @@ function routinesView(routines, ex, carry) {
     <div class="slot-label">${s.num ? `${s.num} · ` : ''}${s.label}${s.required ? '' : ' (optional)'}</div>
     ${s.exerciseIds.map(id => { const e = ex.get(id); const w = carry.get(id); return html`<div class="ex"><span>${e ? e.name : 'Missing exercise'}</span><span class="w">${w ? fmtW(w.weight) : '—'}</span></div>`; })}</div>`)}</div>`);
 }
-async function renderData() {
+async function renderData({ notice = '', still = () => true } = {}) { // `notice` = read-only: nothing that writes is offered
   const { meta, data, invalid } = await loadAll();
+  if (!still()) return false;
   data.routines.sort((a, b) => a.order - b.order); data.sequences.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   const ex = new Map(data.exercises.map(e => [e.id, e]));
   const carry = new Map(data.importedWeights.filter(w => w.selectedForCarryover).map(w => [w.exerciseId, w]));
   const routineName = new Map(data.routines.map(r => [r.id, r.name]));
   const stepName = s => s === 'rest' ? 'Rest' : s === 'none' ? 'Open' : routineName.get(s) || 'Deleted';
   const at = meta && meta.migratedFrom && Number.isFinite(meta.migratedFrom.at) ? new Date(meta.migratedFrom.at).toLocaleString() : 'unknown date';
-  show(html`
+  show(html`${notice}
     <div class="card"><b>v2 data on this device</b>
       <div class="sub">Migrated from ${(meta && meta.source) || 'v1'} on ${at} · schema v${meta ? meta.schemaVersion : '?'}</div>
       <div class="sub">${Object.entries(data).map(([k, v]) => `${v.length} ${k}`).join(' · ')}</div></div>
@@ -237,12 +283,13 @@ async function renderData() {
     ${routinesView(data.routines, ex, carry)}
     ${data.sequences.map(s => html`<div class="card"><b>Sequence: ${s.name}</b><div class="sub">${s.steps.map(stepName).join(' → ')}</div></div>`)}
     <div class="card actions"><button class="btn" id="dlV2">⬇ Download v2 backup</button>
-      <button class="btn danger" id="reset">Replace with another v1 backup…</button></div>
+      ${notice ? '' : html`<button class="btn danger" id="reset">Replace with another v1 backup…</button>`}</div>
     <div id="replaceStep"></div>`);
   $('dlV2').onclick = async () => {
     try { download(`liftbuddy-v2-backup-${stamp()}.json`, await exportV2()); } catch (e) { errorCard('Backup failed, nothing was downloaded', e.message); }
   };
-  $('reset').onclick = startReplace;
+  if (!notice) $('reset').onclick = startReplace;
+  return true;
 }
 
 // Replacing deletes v2 data, so a started download isn't enough: the owner picks the backup file
@@ -301,4 +348,8 @@ async function registerSW() {
 
 $('build').textContent = BUILD;
 registerSW().catch(e => errorCard('Offline support could not start', e.message));
-boot().catch(e => errorCard('Startup failed', e.message));
+setOnBlocked(() => show(html`<div class="card error" role="alert" id="blocked"><b>Close other LiftBuddy tabs</b>
+  <div class="sub">Another tab has an older version of the database open. This continues by itself when it's closed.</div></div>`));
+const fence = browserFence({ build: BUILD, onState: fenceState });
+setFence(fence);
+fence.start();

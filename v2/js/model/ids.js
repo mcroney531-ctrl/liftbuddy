@@ -10,6 +10,9 @@ export const NS = Object.freeze({
   migrate: '6f1d6c1e-6a52-5b4f-9d0e-3b7c2a1f0a02',
 });
 
+// uuidv5(NS.migrate, 'seqstate:active'): the one SeqState record. A constant so the upgrade stays synchronous.
+export const SEQSTATE_ID = '3da8128e-5152-5b20-b402-ccc7ad4506ef';
+
 export function uuidv4() {
   return crypto.randomUUID();
 }
