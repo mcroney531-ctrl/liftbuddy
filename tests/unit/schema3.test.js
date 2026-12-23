@@ -24,6 +24,21 @@ test('the fixed SeqState id is the one Phase 2 derived', async () => {
   assert.equal(P2.cycle.stores.seqstate[0].id, SEQSTATE_ID);
 });
 
+test('the SeqState id is enforced by the schema 2 upgrade and by schema 3 validation', async () => {
+  const wrong = /seqstate .*fixed SeqState id/, only = (problems, what) => { assert.equal(problems.length, 1, what); assert.match(problems[0], wrong, what); };
+  for (const id of [U(1), SEQSTATE_ID.toUpperCase()]) { // both are valid UUIDs
+    const s2 = clone(P2.cycle); s2.stores.seqstate[0].id = id;
+    only(upgradeToV3(s2.stores).problems, 'schema 2 upgrade');
+    only(validateV2Backup(s2), 'schema 2 backup');
+    for (const name of ['cycle', 'noCycle']) { // with and without an active plan
+      const { stores } = up(name); stores.seqstate[0].id = id;
+      only(validateDataset(Object.fromEntries(RECORD_STORES.map(s => [s, stores[s]]))), `schema 3 dataset, ${name}`);
+    }
+    const s3 = clone(await full()); s3.stores.seqstate[0].id = id;
+    only(validateV2Backup(s3), 'schema 3 backup');
+  }
+});
+
 test('dayDiff counts calendar days across daylight-saving changes', () => {
   for (const d of ['2026-03-07', '2026-10-31', '2026-12-31']) for (const n of [-40, -1, 0, 1, 2, 30]) assert.equal(dayDiff(d, addDays(d, n)), n);
 });

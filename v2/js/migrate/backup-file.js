@@ -48,6 +48,7 @@ export const V2_BACKUP_STORES = [...RECORD_STORES, 'drafts', 'backups', 'meta'];
 //   { id: 'v1-changes', changes: [{ id, key, kind, before, after, window: { after, before } }] }
 export const JOURNAL_PREFIX = 'v16-journal:', V1_CHANGES_ID = 'v1-changes';
 const int = v => Number.isInteger(v) && v >= 0, numOrNull = v => v === null || Number.isFinite(v), textOrNull = v => v === null || typeof v === 'string';
+// Checks the shared event fields only. Slice 3.10 gate (RR4e): each type's own fields, before anything reads them.
 export function checkJournal(raw) {
   const j = JSON.parse(raw);
   if (!obj(j) || j.format !== 1 || !isUuid(j.journalId) || !int(j.nextSeq) || !Array.isArray(j.events)) return 'bad journal';

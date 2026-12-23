@@ -314,7 +314,7 @@ E4's undo brings back the cleared Friday. It doesn't also undo the Clear, and no
 - The weight-related part of the upgrade, unmatched weights included, is in ROLLBACK_SPEC §6.
 - **Fresh migrations** from v1 write schema 3 directly, through the same function.
 - **Backups:** `validateV2Backup` accepts schema 2 (upgraded in memory, then validated) and 3. It refuses anything newer.
-- **New validation:** exactly one `SeqState`; no live consumption used twice; `rev` and any pending `rev` below `nextRev`; a pending activation refers to an existing, non-deleted plan; a plan is required only when `sequenceId` isn't null.
+- **New validation:** exactly one `SeqState`, with the fixed id `uuidv5(NS.migrate, 'seqstate:active')`; no live consumption used twice; `rev` and any pending `rev` below `nextRev`; a pending activation refers to an existing, non-deleted plan; a plan is required only when `sequenceId` isn't null.
 
 After cutover, the first missed workout breaks v1's weekday alignment. That follows from L6 and L9.
 

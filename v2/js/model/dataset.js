@@ -4,7 +4,7 @@
 // that doesn't exist. Migration, v2 restore and both commit paths run this before
 // anything is written, and refuse the whole dataset on any problem.
 import { validateRecord } from './validate.js';
-import { isUuid, sessionId } from './ids.js';
+import { isUuid, sessionId, SEQSTATE_ID } from './ids.js';
 
 export const RECORD_STORES = ['exercises', 'routines', 'sequences', 'seqstate', 'overrides', 'dayrecords', 'importedWeights', 'sessions', 'entries'];
 
@@ -57,6 +57,7 @@ function checkDataset(records, { requireAllStores = false, drafts = [] } = {}) {
   if (list('seqstate').length !== 1) p('seqstate', undefined, `expected exactly one record, found ${list('seqstate').length}`);
   const plan = new Map(list('sequences').map(s => [s.id, s]));
   for (const s of list('seqstate')) {
+    if (s.id !== SEQSTATE_ID) p('seqstate', s.id, `is not the one fixed SeqState id (${SEQSTATE_ID})`); // the upgrade ends with this check too
     if (s.deleted) p('seqstate', s.id, 'is deleted');
     for (const [id, what] of [[s.sequenceId, 'active plan'], [s.pendingActivation && s.pendingActivation.sequenceId, 'pending plan']])
       if (id && !sq.has(id)) p('seqstate', s.id, `${what}: refers to a missing sequence`);

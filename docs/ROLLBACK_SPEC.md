@@ -354,6 +354,7 @@ Named regressions, run on Chromium and WebKit where they need tabs or locks:
 | **RR4b** | Typed without ✓: no observation, carryover unchanged, raw value recoverable from v2's backup |
 | **RR4c** | ✓ while the timer is pending: one transaction, no late second save |
 | **RR4d** | Two v1.6 tabs saving different exercises: neither is lost |
+| **RR4e** | **Mandatory gate for slice 3.10.** The journal check (`checkJournal`) refuses an event missing any of its type's fields in §4.1, or with a malformed one: `transfer` (`rollbackId` equal to its id, `fromEra`, `snapshotDigest`, `before`, `written`, `skipped`), `typed` and `completed` (`key`, `value`), `cleared` (`key`). One case per field. Slice 3.1 checks only the fields every event shares, plus `key`; no code uses the other fields until 3.10 |
 | **RS4d** | Upgrade with unmatched weights: kept, reported, not linked; ambiguous names likewise; a contradiction stops it |
 
 The §8 table is covered by fault injection. v1's 53-check regression suite runs against v1.6. The carryover function in v1.6 and v2 runs on the same fixtures.

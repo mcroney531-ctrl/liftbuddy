@@ -93,7 +93,7 @@ Routine    { id, name, colorId, slots: Slot[], archived, ...base }
 Slot       { id, num, label, note, required, exerciseIds: string[],
              targetSets?, targetReps?, legacyTargets? }                     // legacy v1 values: kept, never shown (O17)
 Sequence   { id, name, steps: (routineId | 'rest')[], ...base }
-SeqState   { id:'active', sequenceId, pointer, consumedAhead: number[],   // progression (R1, §4.6)
+SeqState   { id: fixed uuid, sequenceId, pointer, consumedAhead: number[],   // progression (R1, §4.6)
              lastRolloverDate, ...base }                                    // pointer = absolute occurrence no.
 Override   { id, date, value: routineId | 'rest' | 'none', ...base }        // manual pins, future dates
 DayRecord  { id, date, planned: routineId | 'rest' | 'none', source: 'sequence' | 'manual',
