@@ -1,6 +1,6 @@
 # LiftBuddy: Scheduling specification (Phase 3 gate, TECHNICAL_ARCHITECTURE §4.6)
 
-Status: **approved by the owner 2026-12-22** (PR #6 at `3e4327d`, revision 3). It answers findings S1–S4 of the PR #6 review and the Undo follow-up (§13). Slices are authorized one at a time, each with its own review; slice 3.1 is the first.
+Status: **approved by the owner 2026-12-22** (PR #6 at `3e4327d`, revision 3). It answers findings S1–S4 of the PR #6 review and the Undo follow-up (§13). Slices are authorized one at a time, each with its own review; slice 3.1 is merged and 3.2 (this engine) is in review. §14 lists what the implementation had to settle.
 
 It implements the owner's decisions of 2026-12-21 (O1, O1a, O1b, O2, O3, plan activation, active-plan editing) with L6–L10, L29, L38, R1 and R4, and follows the Q-A to Q-G answers in §11. It replaces architecture §4.1–4.5 and refines §4.6.
 
@@ -381,3 +381,17 @@ GPT recommended these in the PR #6 review, and the owner relayed them on 2026-12
 | **S3** Underspecified states | `none` steps (§5.2), no active plan (§7.5), later dates (§3.1), pending plan edited or deleted (§7.2, §7.4), one-level Undo with a completeness check (§6.7), stale previews (§6.0); RS3a–h |
 | **S4** Upgrade refusing valid data | No `SeqState` handled; preflight, then one atomic commit (§10); unmatched weights in ROLLBACK_SPEC §6; RS4a–c |
 | Invariants asserted universally | Per-operation matrix (§4) |
+
+## 14. Settled while building the engine (slice 3.2)
+
+None of these changes a rule above. Each is where the text left room, or where the generator found a case it didn't describe.
+
+| Point | What the engine does |
+|---|---|
+| **A second record for one missed occurrence** (I6, §5.2) | `missRecordedFor` holds one number, so §5.2 records a miss again if *another* occurrence was missed in between. It needs a clear set past the pending workout and then reverted. Both days really had that workout planned and missed, and the pointer is unaffected. I6 is tested as §5.2 defines it: never the same miss twice in a row. |
+| **Changes outside the 14-day preview** (§6.0, §6.7) | "Would any other date change?" is answered for every date, not only the next 14. The result lists the changed dates, so a screen can say when the first one falls after the preview ends. |
+| **Actions before the day is settled** | If a rollover or an activation is due, every action is refused as stale. The app settles first, then rebuilds the screen. |
+| **`scheduleVersion`** | It moves on every write by the engine, including to a plan that isn't in use. Otherwise an activation prepared from that plan's old steps could still be saved. |
+| **Removing every step of a plan that's both active and waiting to start** (§7.2) | One answer to "which step comes next?" is used for both. |
+| **`pinnedOver` on a Shift** | Records the occurrence that was projected there, although the pin consumes nothing. |
+| **Damaged schedule records** | Reads and writes are refused and nothing is written over them. The result of every action is checked by the same rules before it's saved. |

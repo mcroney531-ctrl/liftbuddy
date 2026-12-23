@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { migrateV1, parseWeight, normalizeName } from '../../v2/js/migrate/v1-to-v2.js';
 import { validateRecord } from '../../v2/js/model/validate.js';
-import { project } from '../../v2/js/model/schedule.js';
+import { project } from './lib/phase2-project.js';
 import { v1Fixture } from '../fixtures/v1-synthetic.js';
 
 const NOW = Date.UTC(2026, 11, 16, 15);

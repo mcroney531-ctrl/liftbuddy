@@ -8,7 +8,7 @@ import { upgradeToV3 } from '../../v2/js/model/upgrade.js';
 import { validateDataset, RECORD_STORES, sessionIdProblems } from '../../v2/js/model/dataset.js';
 import { validateRecord } from '../../v2/js/model/validate.js';
 import { prepareV2Backup, parseV2Backup, validateV2Backup } from '../../v2/js/migrate/backup-file.js';
-import { project } from '../../v2/js/model/schedule.js';
+import { project } from './lib/phase2-project.js';
 import { uuidv5, NS, SEQSTATE_ID, sessionId } from '../../v2/js/model/ids.js';
 import { addDays, dayDiff } from '../../v2/js/model/dates.js';
 
