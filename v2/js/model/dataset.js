@@ -4,9 +4,12 @@
 // that doesn't exist. Migration, v2 restore and both commit paths run this before
 // anything is written, and refuse the whole dataset on any problem.
 import { validateRecord } from './validate.js';
-import { isUuid } from './ids.js';
+import { isUuid, sessionId, SEQSTATE_ID } from './ids.js';
 
 export const RECORD_STORES = ['exercises', 'routines', 'sequences', 'seqstate', 'overrides', 'dayrecords', 'importedWeights', 'sessions', 'entries'];
+
+// The dataset schema this build writes. Schema 2 is upgraded (upgrade.js); anything newer is refused.
+export const SCHEMA = 3;
 
 const obj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const num = v => typeof v === 'number' && Number.isFinite(v);
@@ -16,7 +19,7 @@ export const safely = (label, f) => { try { return f(); } catch (e) { return [`$
 
 /** @returns string[] problems (empty = valid). `records` maps store → array. */
 export function validateDataset(records, opts) { return safely('records', () => checkDataset(records, opts)); }
-function checkDataset(records, { requireAllStores = false } = {}) {
+function checkDataset(records, { requireAllStores = false, drafts = [] } = {}) {
   const problems = [];
   const p = (s, id, why) => problems.push(`${s}${id !== undefined ? ' ' + id : ''}: ${why}`);
   if (!obj(records)) return ['records: not an object'];
@@ -51,8 +54,34 @@ function checkDataset(records, { requireAllStores = false } = {}) {
     for (const e of sl.exerciseIds || []) if (!ex.has(e)) p('routines', r.id, `slot "${sl.label}" refers to a missing exercise ${e}`);
   }
   for (const s of list('sequences')) for (const st of (s && s.steps) || []) if (isUuid(st) && !rt.has(st)) p('sequences', s.id, `step refers to a missing routine ${st}`);
-  if (list('seqstate').length > 1) p('seqstate', undefined, 'more than one active sequence state');
-  for (const s of list('seqstate')) if (s && !sq.has(s.sequenceId)) p('seqstate', s.id, 'refers to a missing sequence');
+  if (list('seqstate').length !== 1) p('seqstate', undefined, `expected exactly one record, found ${list('seqstate').length}`);
+  const plan = new Map(list('sequences').map(s => [s.id, s]));
+  for (const s of list('seqstate')) {
+    if (s.id !== SEQSTATE_ID) p('seqstate', s.id, `is not the one fixed SeqState id (${SEQSTATE_ID})`); // the upgrade ends with this check too
+    if (s.deleted) p('seqstate', s.id, 'is deleted');
+    for (const [id, what] of [[s.sequenceId, 'active plan'], [s.pendingActivation && s.pendingActivation.sequenceId, 'pending plan']])
+      if (id && !sq.has(id)) p('seqstate', s.id, `${what}: refers to a missing sequence`);
+      else if (id && plan.get(id).deleted) p('seqstate', s.id, `${what}: refers to a deleted sequence`);
+    // An occurrence can be used up once. Pins of an older revision consume nothing (§2) but must still make sense.
+    const used = new Set();
+    for (const o of list('overrides')) {
+      for (const f of ['consumes', 'pinnedOver']) if (o[f] && o[f].rev >= s.nextRev) p('overrides', o.id, `${f} has a revision that was never issued`);
+      if (o.deleted || !o.consumes) continue;
+      const k = `${o.consumes.rev}:${o.consumes.n}`;
+      if (used.has(k)) p('overrides', o.id, `occurrence ${k} is used by two dates`);
+      used.add(k);
+    }
+  }
+  const owner = new Map();
+  for (const e of list('exercises')) for (const k of e.v1Keys) {
+    if (owner.has(k)) p('exercises', e.id, `v1 key "${k}" belongs to two exercises`);
+    owner.set(k, e.id);
+  }
+  const events = new Set();
+  for (const w of list('importedWeights')) if (w.sourceEventId) {
+    if (events.has(w.sourceEventId)) p('importedWeights', w.id, 'same source event imported twice');
+    events.add(w.sourceEventId);
+  }
   for (const o of list('overrides')) if (o && isUuid(o.value) && !rt.has(o.value)) p('overrides', o.id, 'refers to a missing routine');
   for (const d of list('dayrecords')) if (d && isUuid(d.planned) && !rt.has(d.planned)) p('dayrecords', d.id, 'refers to a missing routine');
   for (const w of list('importedWeights')) if (w && w.exerciseId !== null && !ex.has(w.exerciseId)) p('importedWeights', w.id, 'refers to a missing exercise');
@@ -61,13 +90,44 @@ function checkDataset(records, { requireAllStores = false } = {}) {
     if (sel.has(w.exerciseId)) p('importedWeights', w.id, 'second starting weight selected for the same exercise');
     sel.add(w.exerciseId);
   }
-  for (const s of list('sessions')) if (s && !rt.has(s.routineId)) p('sessions', s.id, 'refers to a missing routine');
+  const perDay = new Set(), slotsOf = new Map();
+  for (const s of list('sessions')) {
+    if (!rt.has(s.routineId)) p('sessions', s.id, 'refers to a missing routine');
+    const k = `${s.date}:${s.routineId}`;
+    if (perDay.has(k)) p('sessions', s.id, `second session for the same routine on ${s.date}`);
+    perDay.add(k);
+    slotsOf.set(s.id, new Set(s.routineSnapshot.slots.map(x => x.id)));
+    for (const sl of s.routineSnapshot.slots) for (const e of sl.exerciseIds) if (!ex.has(e)) p('sessions', s.id, `slot "${sl.label}" refers to a missing exercise ${e}`);
+  }
+  const en = ids('entries');
   for (const e of list('entries')) {
     if (!e) continue;
     if (!ss.has(e.sessionId)) p('entries', e.id, 'refers to a missing session');
+    else if (!slotsOf.get(e.sessionId).has(e.slotId)) p('entries', e.id, 'refers to a slot that its session doesn\'t have');
+    if (e.correctedFrom && !en.has(e.correctedFrom)) p('entries', e.id, 'corrects a missing entry');
     if (!ex.has(e.exerciseId)) p('entries', e.id, 'refers to a missing exercise');
   }
+  // drafts: a slot may be gone from the routine by now (dropped when the day opens, §5.1), the rest must resolve
+  if (!Array.isArray(drafts)) p('drafts', undefined, 'not a list');
+  else {
+    const seen = new Set();
+    for (const d of drafts) {
+      const why = validateRecord('drafts', d);
+      if (why) { p('drafts', d && d.id, why); continue; }
+      if (seen.has(d.id)) p('drafts', d.id, 'duplicate id');
+      seen.add(d.id);
+      if (!rt.has(d.routineId)) p('drafts', d.id, 'refers to a missing routine');
+      for (const s of Object.values(d.slots)) if (!ex.has(s.exerciseId)) p('drafts', d.id, 'refers to a missing exercise');
+    }
+  }
   return problems;
+}
+
+/** Session ids are derived from date + routine, so a retry can't create a second one (§5.1). Async: hashing. */
+export async function sessionIdProblems(sessions) {
+  const out = [];
+  for (const s of sessions || []) if (s.id !== await sessionId(s.date, s.routineId)) out.push(`sessions ${s.id}: id doesn't match its date and routine`);
+  return out;
 }
 
 /** meta record written by migration (and carried in v2 backups). @returns string[] problems */
@@ -75,7 +135,7 @@ export function validateMeta(m) { return safely('meta', () => checkMeta(m)); }
 function checkMeta(m) {
   if (!obj(m)) return ['meta: missing'];
   const out = [];
-  if (m.schemaVersion !== 2) out.push('meta: schemaVersion is not 2');
+  if (m.schemaVersion !== SCHEMA) out.push(m.schemaVersion > SCHEMA ? `meta: made by a newer version of LiftBuddy (schema ${m.schemaVersion})` : `meta: schemaVersion is not ${SCHEMA}`);
   const f = m.migratedFrom;
   if (!obj(f) || typeof f.database !== 'string' || !num(f.at) || !Number.isInteger(f.sourceRecords)) out.push('meta: migratedFrom missing or incomplete');
   if (!obj(m.unmatchedFormChecks)) out.push('meta: unmatchedFormChecks missing');

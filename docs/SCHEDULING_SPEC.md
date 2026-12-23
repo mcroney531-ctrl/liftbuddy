@@ -1,6 +1,6 @@
 # LiftBuddy: Scheduling specification (Phase 3 gate, TECHNICAL_ARCHITECTURE §4.6)
 
-Status: **proposed, revision 3 (2026-12-22), for focused review.** It answers findings S1–S4 of the PR #6 review and the Undo follow-up (§13). The gate closes when the owner approves the spec. Implementation is not authorized.
+Status: **approved by the owner 2026-12-22** (PR #6 at `3e4327d`, revision 3). It answers findings S1–S4 of the PR #6 review and the Undo follow-up (§13). Slices are authorized one at a time, each with its own review; slice 3.1 is the first.
 
 It implements the owner's decisions of 2026-12-21 (O1, O1a, O1b, O2, O3, plan activation, active-plan editing) with L6–L10, L29, L38, R1 and R4, and follows the Q-A to Q-G answers in §11. It replaces architecture §4.1–4.5 and refines §4.6.
 
@@ -314,7 +314,7 @@ E4's undo brings back the cleared Friday. It doesn't also undo the Clear, and no
 - The weight-related part of the upgrade, unmatched weights included, is in ROLLBACK_SPEC §6.
 - **Fresh migrations** from v1 write schema 3 directly, through the same function.
 - **Backups:** `validateV2Backup` accepts schema 2 (upgraded in memory, then validated) and 3. It refuses anything newer.
-- **New validation:** exactly one `SeqState`; no live consumption used twice; `rev` and any pending `rev` below `nextRev`; a pending activation refers to an existing, non-deleted plan; a plan is required only when `sequenceId` isn't null.
+- **New validation:** exactly one `SeqState`, with the fixed id `uuidv5(NS.migrate, 'seqstate:active')`; no live consumption used twice; `rev` and any pending `rev` below `nextRev`; a pending activation refers to an existing, non-deleted plan; a plan is required only when `sequenceId` isn't null.
 
 After cutover, the first missed workout breaks v1's weekday alignment. That follows from L6 and L9.
 

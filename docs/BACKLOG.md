@@ -46,16 +46,16 @@ This is the living list: one line per item, grouped by phase. "Ref" points back 
 ## Phase 3: MVP and cutover
 | Item | Ref |
 |---|---|
-| **Phase 3 gates specified, revision 3 under review (2026-12-22):** `docs/SCHEDULING_SPEC.md` and `docs/ROLLBACK_SPEC.md`; implementation order in IMPLEMENTATION_ROADMAP (slices 3.1–3.11). Not authorized until the owner approves after independent review | §4.6, §9.2, §17 |
-| Owner approval of both specs (makes Q-A–Q-H, Q-R1–Q-R3 and O7 final) | PRODUCT_DECISIONS |
-| Schema 3 and its preflighted, atomic upgrade, accepting no `SeqState`, `none` steps and unmatched weights (slice 3.1; PR #6 review S3, S4) | SCHEDULING_SPEC §2, §10; ROLLBACK_SPEC §6 |
+| **Phase 3 gates specified and approved (2026-12-22):** `docs/SCHEDULING_SPEC.md` and `docs/ROLLBACK_SPEC.md`; implementation order in IMPLEMENTATION_ROADMAP (slices 3.1–3.11). Slice 3.1 authorized; later slices and cutover each need their own authorization | §4.6, §9.2, §17 |
+| ~~Owner approval of both specs (makes Q-A–Q-H, Q-R1–Q-R3 and O7 final)~~ done 2026-12-22 | PRODUCT_DECISIONS |
+| **In review (slice 3.1):** Schema 3 and its preflighted, atomic upgrade, accepting no `SeqState`, `none` steps and unmatched weights (slice 3.1; PR #6 review S3, S4) | SCHEDULING_SPEC §2, §10; ROLLBACK_SPEC §6 |
 | Write fence between builds: active build confirmed by the origin, Web Locks, pending saves flushed, v1.5 census at cutover (slices 3.1, 3.10; PR #6 review R1) | ROLLBACK_SPEC §2 |
 | Cutover checklist: the owner closes every LiftBuddy window first; the v1.5 limitation is stated (slice 3.11) | ROLLBACK_SPEC §2.3 |
 | Named regressions RS1–RS4 and RR1–RR4, before the randomized generator (PR #6 review) | SCHEDULING_SPEC §12, ROLLBACK_SPEC §12 |
 | Stale schedule previews can't commit; the Replace confirmation says the step is used up (PR #6 review S3, Q-A) | SCHEDULING_SPEC §6.0, §6.1 |
 | Review of "date unknown" weights in exercise details (Q-R3) | ROLLBACK_SPEC §5.3 |
-| `inspectV2` validates the actual meta record (not just that one exists), and a v1 database with no `kv` store is classified as inconsistent, not absent (PR #4 review round 2, non-blocking) | §8 |
-| Full validation of sessions and entries (snapshot slots, entry slot references, set lists), replacing the Phase 2 rule that refuses any in a v2 backup | §3, §8 |
+| **In review (slice 3.1):** `inspectV2` validates the actual meta record (not just that one exists), and a v1 database with no `kv` store is classified as inconsistent, not absent (PR #4 review round 2, non-blocking) | §8 |
+| **In review (slice 3.1):** Full validation of sessions and entries (snapshot slots, entry slot references, set lists), replacing the Phase 2 rule that refuses any in a v2 backup | §3, §8 |
 | ~~**Design checkpoint: Plan, routine editor, History**~~ delivered 2026-12-21 (`docs/design/DESIGN_CHECKPOINT_2.md`) | O21, L36–L41 |
 | `tokens.css` from the guide's proposed tokens, normalized for contrast | L35, O20 |
 | Bottom navigation: Week · Plan · Library · History, gear → Settings | O14 |

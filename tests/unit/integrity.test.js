@@ -138,7 +138,8 @@ test('B2: malformed v2 backups are refused whole', async () => {
 });
 
 // ---------- review round 2, finding 1 ----------
-test('R2-1: sessions and entries are refused as unsupported (GPT reproductions)', async () => {
+// Phase 2 refused every session and entry. Schema 3 validates them (tests/unit/schema3.test.js), and these two stay refused.
+test('R2-1: malformed sessions and entries are refused (GPT reproductions)', async () => {
   const good = await validBackup();
   const sid = '31111111-1111-4111-8111-111111111111';
   const session = { id: sid, date: '2026-12-10', routineId: good.stores.routines[0].id, routineSnapshot: { slots: [null] }, updatedAt: 1, deleted: false };
@@ -146,7 +147,7 @@ test('R2-1: sessions and entries are refused as unsupported (GPT reproductions)'
   const a = clone(good); a.stores.sessions.push(session);
   const b = clone(good); b.stores.sessions.push({ ...session, routineSnapshot: { slots: [] } }); b.stores.entries.push(entry);
   for (const x of [a, b]) {
-    assert.ok(validateV2Backup(x).some(p => /can't restore (sessions|entries) yet/.test(p)), JSON.stringify(validateV2Backup(x)));
+    assert.ok(validateV2Backup(x).some(p => /^(sessions|entries) .*(bad snapshot|bad sets|missing)/.test(p)), JSON.stringify(validateV2Backup(x)));
     assert.throws(() => parseV2Backup(JSON.stringify(x)), /nothing was written/);
   }
 });

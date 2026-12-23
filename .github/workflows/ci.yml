@@ -62,6 +62,12 @@ jobs:
           LB_DEVICE: ${{ matrix.device }}
           LB_OUT: test-output/phase2
         run: node tests/e2e/phase2-foundation.cjs
+      - name: Phase 3 schema upgrade and writer fence tests
+        env:
+          LB_BROWSER: ${{ matrix.browser }}
+          LB_DEVICE: ${{ matrix.device }}
+          LB_OUT: test-output/phase3
+        run: node tests/e2e/phase3-schema-fence.cjs
       - name: v1 regression suite
         if: matrix.browser == 'chromium'
         env:

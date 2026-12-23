@@ -93,7 +93,7 @@ Routine    { id, name, colorId, slots: Slot[], archived, ...base }
 Slot       { id, num, label, note, required, exerciseIds: string[],
              targetSets?, targetReps?, legacyTargets? }                     // legacy v1 values: kept, never shown (O17)
 Sequence   { id, name, steps: (routineId | 'rest')[], ...base }
-SeqState   { id:'active', sequenceId, pointer, consumedAhead: number[],   // progression (R1, §4.6)
+SeqState   { id: fixed uuid, sequenceId, pointer, consumedAhead: number[],   // progression (R1, §4.6)
              lastRolloverDate, ...base }                                    // pointer = absolute occurrence no.
 Override   { id, date, value: routineId | 'rest' | 'none', ...base }        // manual pins, future dates
 DayRecord  { id, date, planned: routineId | 'rest' | 'none', source: 'sequence' | 'manual',
@@ -114,7 +114,7 @@ SessionDraft { id: date+':'+routineId, date, routineId,               // device-
 Meta       { schemaVersion, migratedFrom?, lastBackupAt?, syncCursor? }
 ```
 
-**Phase 3 additions (schema 3, proposed, see §17):** plan revisions and pending activation on `SeqState`, which always exists and may have no plan; `Override` consumption with its revision, plus audit and undo fields; `none` as a valid `Sequence` step (Phase 2 already writes it); `Exercise.v1Keys`; certainty and time fields on `ImportedWeight`; optional `Routine.v1Id`; a device-local `device` record in `meta`. Fields: `docs/SCHEDULING_SPEC.md` §2, `docs/ROLLBACK_SPEC.md` §6. Upgrade: SCHEDULING_SPEC §10.
+**Phase 3 additions (schema 3, see §17):** plan revisions and pending activation on `SeqState`, which always exists and may have no plan; `Override` consumption with its revision, plus audit and undo fields; `none` as a valid `Sequence` step (Phase 2 already writes it); `Exercise.v1Keys`; certainty and time fields on `ImportedWeight`; optional `Routine.v1Id`; a device-local `device` record in `meta`. Fields: `docs/SCHEDULING_SPEC.md` §2, `docs/ROLLBACK_SPEC.md` §6. Upgrade: SCHEDULING_SPEC §10.
 
 Decisions this encodes:
 - **History survives template edits (L16):** sessions snapshot the routine's name and slots, and entries snapshot the exercise name. Renaming or deleting a routine or exercise doesn't touch history. Archived (not deleted) library items still resolve.
@@ -235,7 +235,7 @@ project(fromDate = today, seqState, sequence, overrides):
 
 These are tested together with misses and rollover. The Move/Swap/Clear invariant must hold across **sequences of combined actions**, not only isolated ones.
 
-**Gate status (2026-12-22):** specified in `docs/SCHEDULING_SPEC.md`, revision 3. Assign/replace: §6.1. Moving a pinned workout: §6.2. Removing an override: §6.7. `consumedAhead` across edits and resets: §2, §7.2. Combined sequences: §12. The gate closes when the owner approves the spec after independent review.
+**Gate status (2026-12-22):** specified in `docs/SCHEDULING_SPEC.md`, revision 3. Assign/replace: §6.1. Moving a pinned workout: §6.2. Removing an override: §6.7. `consumedAhead` across edits and resets: §2, §7.2. Combined sequences: §12. **Closed: approved by the owner 2026-12-22.**
 
 ### 4.7 Mapping existing data
 - Current cycle (Days 1–7) → a 7-step `Sequence`. `SeqState.pointer` is set so that **today** projects the same workout the current app shows today. `lastRolloverDate` = yesterday.
@@ -465,7 +465,7 @@ A rollback means redeploying the v1 build. The risk is workouts logged in v2 bet
 - rollback changes are imported from an **idempotent log**, with an ID per log entry, after that baseline;
 - tests cover several v1.6 launches and repeated roll-forward imports.
 
-**Gate status (2026-12-22):** specified in `docs/ROLLBACK_SPEC.md`, revision 3. Write fence: §2. Once-per-rollback transfer with its own identity and in-transaction guards: §3–4. Idempotent journal import and uncertain changes: §5. Failures, rehearsal and tests: §8, §10, §12. The gate closes when the owner approves the spec after independent review.
+**Gate status (2026-12-22):** specified in `docs/ROLLBACK_SPEC.md`, revision 3. Write fence: §2. Once-per-rollback transfer with its own identity and in-transaction guards: §3–4. Idempotent journal import and uncertain changes: §5. Failures, rehearsal and tests: §8, §10, §12. **Closed: approved by the owner 2026-12-22.**
 
 5. Phase 3 acceptance includes a rehearsal on a preview: cut over → log a workout → deploy v1.6 → confirm the weight shows → log a new weight in v1.6 → roll forward → confirm nothing is lost **and the v1.6 weight is the carryover**.
 

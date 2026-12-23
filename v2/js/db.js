@@ -1,16 +1,19 @@
 // IndexedDB layer for v2 (TECHNICAL_ARCHITECTURE §3, §8, §9).
 // - liftbuddy-v2 is the only database v2 ever writes.
 // - liftbuddy-db (v1) is read-only: never written, never created, never version-bumped.
+// - every write goes through the writer fence (fence.js): a tab that isn't a writer is refused, visibly.
 // - "missing" (undefined) and "failed" (DbError thrown) are never the same thing.
 import { validateRecord } from './model/validate.js';
-import { RECORD_STORES, validateDataset, validateMeta, expectedCounts } from './model/dataset.js';
-import { validateV2Backup, validateV1Snapshot } from './migrate/backup-file.js';
+import { RECORD_STORES, SCHEMA, validateDataset, validateMeta, expectedCounts, sessionIdProblems } from './model/dataset.js';
+import { upgradeToV3 } from './model/upgrade.js';
+import { uuidv4, isUuid } from './model/ids.js';
+import { prepareV2Backup, validateV1Snapshot, validateBackupsStore, checkJournal, V1_SNAPSHOT_ID } from './migrate/backup-file.js';
 export { parseV1Backup, parseV2Backup } from './migrate/backup-file.js';
 export { RECORD_STORES };
 
 export const V2_DB = 'liftbuddy-v2';
 export const V1_DB = 'liftbuddy-db';
-const V2_VERSION = 1;
+const V2_VERSION = 2; // 1 = schema 2 (Phase 2), 2 = schema 3
 
 // drafts: device-local, never synced (O19). quarantine: invalid records, copied aside.
 // backups: raw v1 snapshot taken at migration. import_v1: scratch copy of an imported v1 backup (R5).
@@ -26,27 +29,168 @@ const txDone = tx => new Promise((res, rej) => {
   tx.onabort = () => rej(new DbError('write', 'transaction aborted' + (tx.error ? ': ' + tx.error.message : ''), tx.error));
 });
 
-let v2 = null;
+/* ---------------- the writer fence ---------------- */
+
+let fence = null;
+export function setFence(f) { fence = f; }
+const canWrite = () => !!fence && fence.isWriter();
+const notWriter = () => new DbError('not-writer', 'This tab can\'t save right now, so nothing was written. LiftBuddy may have been updated or be open in another tab: reload this page.');
+// The only way to open a read-write transaction. The flag is checked in the same step that opens it, and the
+// fence keeps this tab's lock until the transaction has finished.
+function writeTx(db, names) {
+  if (!canWrite()) throw notWriter();
+  const tx = db.transaction(names, 'readwrite'), done = txDone(tx);
+  fence.track(done);
+  return { tx, done };
+}
+
+/* ---------------- opening, creating and upgrading ---------------- */
+
+const DATA_STORES = [...RECORD_STORES, 'drafts', 'backups'];
+
+// Opens a database only if it exists, at whatever version it has; null if it doesn't. Never creates one.
+async function openExisting(name, what) {
+  if (indexedDB.databases) {
+    const list = await indexedDB.databases();
+    if (!list.some(d => d.name === name)) return null;
+  }
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(name);
+    let created = false;
+    r.onupgradeneeded = () => { created = true; r.transaction.abort(); };
+    r.onsuccess = () => res(r.result);
+    r.onerror = e => { if (created) { e.preventDefault(); res(null); } else rej(new DbError('open', `Could not open the ${what} database: ` + (r.error && r.error.message), r.error)); };
+  });
+}
+
+function createStores(db) {
+  for (const s of RECORD_STORES) {
+    const st = db.createObjectStore(s, { keyPath: 'id' });
+    if (s === 'entries') { st.createIndex('by_exercise', 'exerciseId'); st.createIndex('by_session', 'sessionId'); }
+    if (s === 'sessions') st.createIndex('by_date', 'date');
+    if (s === 'overrides' || s === 'dayrecords') st.createIndex('by_date', 'date', { unique: true });
+  }
+  for (const s of OTHER_STORES) db.createObjectStore(s, { keyPath: 'id' });
+  db.createObjectStore('meta'); // out-of-line keys: 'meta' (the dataset) and 'device' (this device only, never in backups)
+}
+
+// The schema 2 → 3 plan for what these stores hold: null = no data, so only the version changes.
+function planUpgrade(stores) {
+  const held = DATA_STORES.filter(n => stores[n].length);
+  if (stores.meta === undefined) {
+    if (held.length) throw new DbError('upgrade', `The database holds records (${held.join(', ')}) but no migration record, so it can't be updated`);
+    return null;
+  }
+  const evidence = validateBackupsStore(stores.backups, stores.meta);
+  const up = evidence.length ? { problems: evidence } : upgradeToV3(stores);
+  if (up.problems.length) throw new DbError('upgrade', 'This device\'s data didn\'t pass its checks:\n' + up.problems.slice(0, 10).join('\n') + '\n');
+  return up;
+}
+// Reads every store in `tx` with plain callbacks, so a versionchange transaction never goes idle in between.
+function readStores(tx, done, failed) {
+  const out = {}; let left = DATA_STORES.length + 1;
+  const got = (n, r) => { r.onsuccess = () => { out[n] = r.result; if (--left === 0) done(out); }; r.onerror = () => failed(r.error); };
+  for (const n of DATA_STORES) got(n, tx.objectStore(n).getAll());
+  got('meta', tx.objectStore('meta').get('meta'));
+}
+
+let onBlocked = () => {};
+/** Called while another tab holds an older version of the database open. The open continues when it closes. */
+export function setOnBlocked(f) { onBlocked = f; }
+/** What the last upgrade in this tab found: { unmatchedWeights, unmappedKeys }, or null. */
+export let lastUpgrade = null;
+
+let v2 = null, opening = null;
 export function openV2() {
   if (v2) return Promise.resolve(v2);
-  return new Promise((res, rej) => {
-    let r;
+  return opening ||= openOrUpgrade().finally(() => { opening = null; });
+}
+async function openOrUpgrade() {
+  for (let tries = 0; ; tries++) {
+    const existing = await openExisting(V2_DB, 'v2');
+    const version = existing ? existing.version : 0;
+    if (version > V2_VERSION) { existing.close(); throw new DbError('unsupported', 'This device\'s data was saved by a newer version of LiftBuddy. Reload to update'); }
+    if (version === V2_VERSION) return keep(existing);
+    if (!canWrite()) { if (existing) existing.close(); throw notWriter(); }
+    // Preflight (SCHEDULING_SPEC §10): read-only. Any problem stops here, with nothing written.
+    let plan = null, device = null;
+    if (existing) {
+      try {
+        const stores = await new Promise((res, rej) => readStores(existing.transaction([...DATA_STORES, 'meta']), res, rej));
+        plan = planUpgrade(stores);
+      } finally { existing.close(); }
+      if (plan) device = newDevice(await baselineKv(plan.stores));
+    }
+    try { return keep(await commitVersion(version, plan, device)); }
+    catch (e) { if (e.kind !== 'changed' || tries >= 2) throw e; } // another tab wrote in between: look again
+  }
+}
+function keep(db) {
+  v2 = db;
+  db.onversionchange = () => { db.close(); if (v2 === db) v2 = null; };
+  db.onclose = () => { if (v2 === db) v2 = null; };
+  return db;
+}
+// Creates the database, or commits the upgrade in the single versionchange transaction: it re-reads the
+// records, repeats the same transform and checks, and writes. Anything unexpected aborts, which leaves
+// the old version and all its data as they were.
+function commitVersion(from, plan, device) {
+  const work = new Promise((res, rej) => {
+    let why = null, r;
     try { r = indexedDB.open(V2_DB, V2_VERSION); } catch (e) { rej(new DbError('open', String(e.message || e), e)); return; }
-    r.onupgradeneeded = () => {
-      const db = r.result;
-      for (const s of RECORD_STORES) {
-        const st = db.createObjectStore(s, { keyPath: 'id' });
-        if (s === 'entries') { st.createIndex('by_exercise', 'exerciseId'); st.createIndex('by_session', 'sessionId'); }
-        if (s === 'sessions') st.createIndex('by_date', 'date');
-        if (s === 'overrides' || s === 'dayrecords') st.createIndex('by_date', 'date', { unique: true });
-      }
-      for (const s of OTHER_STORES) db.createObjectStore(s, { keyPath: 'id' });
-      db.createObjectStore('meta'); // out-of-line key 'meta'
+    r.onblocked = () => onBlocked();
+    r.onupgradeneeded = ev => {
+      const tx = r.transaction;
+      const abort = e => { why ||= e; try { tx.abort(); } catch {} };
+      if (!canWrite()) return abort(notWriter()); // it may have waited a long time for this
+      if (ev.oldVersion !== from) return abort(new DbError('changed', 'Another tab changed the database at the same time. Reload and try again'));
+      if (ev.oldVersion === 0) return createStores(r.result);
+      readStores(tx, stores => {
+        try {
+          const again = planUpgrade(stores);
+          if (JSON.stringify(again && again.stores) !== JSON.stringify(plan && plan.stores)) return abort(new DbError('changed', 'Another tab changed the data at the same time. Reload and try again'));
+          if (!again) return;
+          for (const s of ['exercises', 'seqstate', 'overrides']) for (const rec of again.stores[s]) tx.objectStore(s).put(rec); // the stores the upgrade changes
+          tx.objectStore('meta').put(again.stores.meta, 'meta');
+          tx.objectStore('meta').put(device, 'device');
+          lastUpgrade = again.report;
+        } catch (e) { abort(e instanceof DbError ? e : new DbError('upgrade', `Writing the update failed (${e && e.message || e})`, e)); }
+      }, e => abort(new DbError('upgrade', `Reading the data failed (${e && e.message || e})`, e)));
     };
-    r.onblocked = () => rej(new DbError('blocked', 'Another LiftBuddy tab is holding an older version of the database open. Close it and reload.'));
-    r.onsuccess = () => { v2 = r.result; v2.onversionchange = () => { v2.close(); v2 = null; }; res(v2); };
-    r.onerror = () => rej(new DbError('open', String(r.error && r.error.message || r.error), r.error));
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => { lastUpgrade = null; rej(why || new DbError('open', String(r.error && r.error.message || r.error), r.error)); };
   });
+  fence.track(work);
+  return work;
+}
+
+/* ---------------- the device record (ROLLBACK_SPEC §3, §5.2) ---------------- */
+
+const V1_JOURNAL = 'liftbuddy:v16-journal';
+// `kv` = the v1 state this v2 data already accounts for (null = no v1 database here). Raw strings, exactly as stored.
+function newDevice(kv) {
+  const raw = k => (kv && typeof kv[k] === 'string' ? kv[k] : null);
+  // A journal already in v1 counts as accounted for: its completions travel in the migration snapshot (slice 3.10).
+  let journalId = null, seq = -1;
+  if (raw(V1_JOURNAL) !== null) {
+    let bad; try { bad = checkJournal(raw(V1_JOURNAL)); } catch (e) { bad = e.message; }
+    if (bad) throw new DbError('refused', `The old app's journal can't be read (${bad}), so nothing was written.`);
+    const j = JSON.parse(raw(V1_JOURNAL)); journalId = j.journalId; seq = j.events.length ? j.events.at(-1).seq : -1;
+  }
+  return { eraId: uuidv4(), v1Baseline: { id: uuidv4(), rev: 1, at: Date.now(), journalId, seq, weights: raw('liftbuddy:weights'), lastsession: raw('liftbuddy:lastsession') } };
+}
+function deviceOk(d) {
+  const b = d && d.v1Baseline, text = v => v === null || typeof v === 'string';
+  return !!d && isUuid(d.eraId) && !!b && isUuid(b.id) && Number.isInteger(b.rev) && b.rev >= 1 && Number.isFinite(b.at)
+    && (b.journalId === null || isUuid(b.journalId)) && Number.isInteger(b.seq) && text(b.weights) && text(b.lastsession);
+}
+// Data migrated from this device started from its v1 snapshot, so anything v1 did after that still shows up as a
+// difference. Data that came from a file says nothing about this device's v1: start from what v1 holds now.
+async function baselineKv(stores) {
+  const snap = stores.meta.source === 'this device' && stores.backups.find(b => b.id === V1_SNAPSHOT_ID);
+  if (snap) return Object.fromEntries(snap.records.map(r => [r.key, r.value]));
+  const v1 = await readV1();
+  return v1 && v1.kv;
 }
 
 export async function get(store, key) {
@@ -59,34 +203,54 @@ export async function getMeta() { return get('meta', 'meta'); }
 // and copies invalid ones to `quarantine` (never deleting or rewriting the original).
 export async function loadAll() {
   const db = await openV2();
-  const tx = db.transaction([...RECORD_STORES, 'meta'], 'readonly');
+  const stores = [...RECORD_STORES, 'drafts'];
+  const tx = db.transaction([...stores, 'meta'], 'readonly');
   const data = {}, invalid = [];
-  const reads = RECORD_STORES.map(s => req2p(tx.objectStore(s).getAll(), 'read').then(list => {
+  const reads = stores.map(s => req2p(tx.objectStore(s).getAll(), 'read').then(list => {
     data[s] = [];
     for (const rec of list) { const why = validateRecord(s, rec); if (why) invalid.push({ store: s, id: rec && rec.id, why, record: rec }); else data[s].push(rec); }
   }));
   const meta = req2p(tx.objectStore('meta').get('meta'), 'read');
   await Promise.all([...reads, txDone(tx)]);
-  if (invalid.length) {
-    const qtx = db.transaction('quarantine', 'readwrite');
+  if (invalid.length && canWrite()) { // a read-only tab still reports them; the writer makes the copy
+    const { tx: qtx, done } = writeTx(db, 'quarantine');
     for (const q of invalid) qtx.objectStore('quarantine').put({ id: `${q.store}:${q.id}`, store: q.store, why: q.why, record: q.record, at: Date.now() });
-    await txDone(qtx);
+    await done;
   }
   return { meta: await meta, data, invalid };
 }
 
 // What's on this device, for boot. Missing meta is NOT proof of an empty database:
 // 'empty'        nothing in any data store (an unfinished v1 import may sit in import_v1)
-// 'migrated'     meta present
-// 'inconsistent' records (or v1 snapshot/drafts) present but no meta: never migrate or restore over it
+// 'migrated'     a valid migration record
+// 'unsupported'  the migration record is from a newer version
+// 'inconsistent' records without a migration record, or one that's damaged (`problems` says how):
+//                never migrate or restore over it
 export async function inspectV2() {
   const db = await openV2();
-  const names = [...RECORD_STORES, 'drafts', 'backups', 'meta', 'import_v1'];
-  const tx = db.transaction(names, 'readonly'), counts = {};
-  await Promise.all([...names.map(n => req2p(tx.objectStore(n).count(), 'read').then(c => { counts[n] = c; })), txDone(tx)]);
-  const data = [...RECORD_STORES, 'drafts', 'backups'].reduce((a, n) => a + counts[n], 0);
-  const state = counts.meta ? 'migrated' : data ? 'inconsistent' : 'empty';
-  return { state, counts, scratch: counts.import_v1 > 0 };
+  const names = [...DATA_STORES, 'import_v1'];
+  const tx = db.transaction([...names, 'meta'], 'readonly'), counts = {};
+  const metaReq = req2p(tx.objectStore('meta').get('meta'), 'read');
+  await Promise.all([metaReq, ...names.map(n => req2p(tx.objectStore(n).count(), 'read').then(c => { counts[n] = c; })), txDone(tx)]);
+  const meta = await metaReq; // by key: this store also holds the device record
+  counts.meta = meta === undefined ? 0 : 1;
+  const problems = meta === undefined ? [] : validateMeta(meta);
+  const state = meta === undefined ? (DATA_STORES.some(n => counts[n]) ? 'inconsistent' : 'empty')
+    : !problems.length ? 'migrated' : meta && meta.schemaVersion > SCHEMA ? 'unsupported' : 'inconsistent';
+  return { state, counts, problems, scratch: counts.import_v1 > 0 };
+}
+
+/** Makes sure this device has an era and a baseline. A damaged record is copied aside, never silently dropped. */
+export async function ensureDevice() {
+  const db = await openV2();
+  const device = await get('meta', 'device');
+  if (deviceOk(device)) return device;
+  const v1 = await readV1(), fresh = newDevice(v1 && v1.kv);
+  const { tx, done } = writeTx(db, ['meta', 'quarantine']);
+  if (device !== undefined) tx.objectStore('quarantine').put({ id: 'meta:device', store: 'meta', why: 'damaged device record', record: device, at: Date.now() });
+  tx.objectStore('meta').put(fresh, 'device');
+  await done;
+  return fresh;
 }
 
 /* ---------------- v1: read-only ---------------- */
@@ -95,20 +259,10 @@ export async function inspectV2() {
 // origin has no v1 database. Opening without a version never bumps it; if the
 // database doesn't exist, the upgrade is aborted so nothing is created.
 export async function readV1() {
-  if (indexedDB.databases) {
-    const list = await indexedDB.databases();
-    if (!list.some(d => d.name === V1_DB)) return null;
-  }
-  const db = await new Promise((res, rej) => {
-    const r = indexedDB.open(V1_DB);
-    let created = false;
-    r.onupgradeneeded = () => { created = true; r.transaction.abort(); };
-    r.onsuccess = () => res(r.result);
-    r.onerror = e => { if (created) { e.preventDefault(); res(null); } else rej(new DbError('open', 'Could not open the v1 database: ' + (r.error && r.error.message), r.error)); };
-  });
+  const db = await openExisting(V1_DB, 'v1');
   if (!db) return null;
   try {
-    if (!db.objectStoreNames.contains('kv')) return { kv: {}, note: 'v1 database has no kv store' };
+    if (!db.objectStoreNames.contains('kv')) throw new DbError('inconsistent', 'The v1 database exists but has no data store. That isn\'t the same as having no data');
     const tx = db.transaction('kv', 'readonly'), st = tx.objectStore('kv'), kv = {};
     await new Promise((res, rej) => {
       const c = st.openCursor();
@@ -123,10 +277,10 @@ export async function readV1() {
 
 export async function writeScratch(kv, info) {
   const db = await openV2();
-  const tx = db.transaction('import_v1', 'readwrite'), st = tx.objectStore('import_v1');
+  const { tx, done } = writeTx(db, 'import_v1'), st = tx.objectStore('import_v1');
   st.clear();
   st.put({ id: 'import', kv, info, at: Date.now() });
-  await txDone(tx);
+  await done;
 }
 export async function readScratch() { const r = await get('import_v1', 'import'); return r || null; }
 
@@ -136,23 +290,24 @@ export async function readScratch() { const r = await get('import_v1', 'import')
 // Inside that same transaction it first counts every data store and meta (so a missing meta
 // can't hide existing records), then writes, then counts again and aborts unless each store
 // holds exactly the expected number of distinct records. Any refusal aborts: nothing is written.
-async function writeIntoEmpty({ records, backups, meta, what }) {
+async function writeIntoEmpty({ records, drafts = [], backups, meta, device, what }) {
   const db = await openV2();
-  const guarded = [...RECORD_STORES, 'drafts', 'backups', 'meta'];
-  const tx = db.transaction(guarded, 'readwrite');
-  const done = txDone(tx);
-  const expect = { ...expectedCounts(records), backups: new Set(backups.map(b => b.id)).size, meta: 1, drafts: 0 };
+  const guarded = [...DATA_STORES, 'meta'];
+  const { tx, done } = writeTx(db, guarded);
+  const expect = { ...expectedCounts(records), backups: new Set(backups.map(b => b.id)).size, meta: 1, drafts: new Set(drafts.map(d => d.id)).size };
   let refused = null;
   const countAll = () => Promise.all(guarded.map(n => new Promise((res, rej) => {
-    const r = tx.objectStore(n).count(); r.onsuccess = () => res([n, r.result]); r.onerror = () => rej(r.error);
+    const r = n === 'meta' ? tx.objectStore(n).count('meta') : tx.objectStore(n).count(); r.onsuccess = () => res([n, r.result]); r.onerror = () => rej(r.error);
   })));
   // Requests are chained from callbacks so the transaction never goes idle (and never auto-commits) in between.
   countAll().then(before => {
     const nonEmpty = before.filter(([, c]) => c > 0).map(([n, c]) => `${c} ${n}`);
     if (nonEmpty.length) { refused = `This device already has v2 data (${nonEmpty.join(', ')}). Nothing was ${what}.`; tx.abort(); return; }
     for (const s of RECORD_STORES) for (const rec of records[s] || []) tx.objectStore(s).put(rec);
+    for (const d of drafts) tx.objectStore('drafts').put(d);
     for (const b of backups) tx.objectStore('backups').put(b);
     tx.objectStore('meta').put(meta, 'meta');
+    tx.objectStore('meta').put(device, 'device'); // a new era, in the same transaction (ROLLBACK_SPEC §3)
     return countAll().then(after => {
       const off = after.filter(([n, c]) => c !== expect[n]).map(([n, c]) => `${n} ${c}/${expect[n]}`);
       if (off.length) { refused = `Record counts didn't match after writing (${off.join(', ')}). Nothing was ${what}.`; tx.abort(); }
@@ -168,16 +323,25 @@ export async function commitMigration(result, { sourceKv, source }) {
   const problems = [...validateDataset(result.records), ...validateMeta(result.meta)];
   const snapshot = problems.length ? null : { id: 'v1-at-migration', format: 'liftbuddy-backup', formatVersion: 1, source,
     at: result.meta.migratedFrom.at, records: Object.entries(sourceKv || {}).map(([key, value]) => ({ key, value })) };
-  if (snapshot) problems.push(...validateV1Snapshot(snapshot));
+  if (snapshot) problems.push(...validateV1Snapshot(snapshot), ...validateBackupsStore([snapshot], result.meta));
   if (problems.length) throw new DbError('refused', 'The migration result is invalid, so nothing was written:\n' + problems.slice(0, 10).join('\n'));
-  await writeIntoEmpty({ records: result.records, backups: [snapshot], meta: { ...result.meta, source }, what: 'written' });
+  const meta = { ...result.meta, source };
+  const device = newDevice(await baselineKv({ meta, backups: [snapshot] }));
+  await writeIntoEmpty({ records: result.records, backups: [snapshot], meta, device, what: 'written' });
 }
 
 /* ---------------- v2 backup (all stores, one read transaction) ---------------- */
 
-export async function exportV2() {
-  const db = await openV2();
-  const names = [...RECORD_STORES, 'drafts', 'backups', 'meta'];
+// The device record is left out: it describes this device, not the data.
+export async function exportV2() { return exportFrom(await openV2()); }
+// For recovery: opens whatever version is there, without creating, upgrading or checking anything.
+export async function exportV2Raw() {
+  const db = await openExisting(V2_DB, 'v2');
+  if (!db) throw new DbError('missing', 'No v2 data on this device.');
+  try { return await exportFrom(db); } finally { db.close(); }
+}
+async function exportFrom(db) {
+  const names = [...DATA_STORES, 'meta'];
   const tx = db.transaction(names, 'readonly'), out = {};
   await Promise.all([...names.filter(n => n !== 'meta').map(n => req2p(tx.objectStore(n).getAll(), 'read').then(v => { out[n] = v; })),
     req2p(tx.objectStore('meta').get('meta'), 'read').then(m => { out.meta = m || null; }), txDone(tx)]);
@@ -187,23 +351,24 @@ export async function exportV2() {
 // Restores a parsed v2 backup into an EMPTY v2 database, in one transaction. Validated again
 // here (the boundary), whatever the caller did: any problem refuses the whole file.
 export async function importV2(b) {
-  const problems = validateV2Backup(b);
+  const { problems, backup } = prepareV2Backup(b);
+  if (!problems.length) problems.push(...await sessionIdProblems(backup.stores.sessions));
   if (problems.length) throw new DbError('refused', 'That backup can\'t be restored, so nothing was written:\n' + problems.slice(0, 10).join('\n'));
-  const records = Object.fromEntries(RECORD_STORES.map(s => [s, b.stores[s]]));
-  await writeIntoEmpty({ records, backups: b.stores.backups, meta: b.stores.meta, what: 'restored' });
+  const st = backup.stores, v1 = await readV1();
+  await writeIntoEmpty({ records: Object.fromEntries(RECORD_STORES.map(s => [s, st[s]])), drafts: st.drafts, backups: st.backups, meta: st.meta,
+    device: newDevice(v1 && v1.kv), what: 'restored' });
 }
 
 // Deletes v2 data on this origin ONLY if it still matches `backup` exactly (the file the owner just
 // chose), checked and cleared in ONE read-write transaction: no other tab can write in between, so
 // nothing the backup doesn't contain can be deleted. Never touches liftbuddy-db.
-export async function clearIfMatches(backup) {
-  const problems = validateV2Backup(backup);
+export async function clearIfMatches(file) {
+  const { problems, backup } = prepareV2Backup(file);
   if (problems.length) throw new DbError('refused', 'That file isn\'t a valid v2 backup, so nothing was deleted:\n' + problems.slice(0, 5).join('\n'));
   const db = await openV2();
-  const compared = [...RECORD_STORES, 'drafts', 'backups'];
+  const compared = DATA_STORES;
   const all = [...RECORD_STORES, ...OTHER_STORES, 'meta'];
-  const tx = db.transaction(all, 'readwrite');
-  const done = txDone(tx);
+  const { tx, done } = writeTx(db, all);
   let refused = null;
   const read = (n, f) => new Promise((res, rej) => { const r = f(tx.objectStore(n)); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   Promise.all([...compared.map(n => read(n, st => st.getAll())), read('meta', st => st.get('meta'))]).then(results => {

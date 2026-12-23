@@ -11,6 +11,7 @@ import { NS, uuidv5 } from '../model/ids.js';
 import { addDays, isDateKey, weekdayIndex } from '../model/dates.js';
 import { project } from '../model/schedule.js';
 import { validateDataset, validateMeta, expectedCounts } from '../model/dataset.js';
+import { upgradeToV3 } from '../model/upgrade.js';
 
 const K = {
   routines: 'liftbuddy:routines', cycles: 'liftbuddy:cycles', settings: 'liftbuddy:settings',
@@ -266,7 +267,7 @@ export async function migrateV1(kv, { today, now, decisions = {} }) {
   }
   const duplicateDates = assignmentEntries - (dayrecords.length + overrides.length);
 
-  let seqstate = [];
+  let seqstate = []; // schema 2 here; the shared upgrade below writes schema 3
   if (activeSeq) {
     // v1's cycle is weekday-fixed (Day 1 = Monday). Pointer = today's weekday, so today projects
     // the same day v1 shows. A v1 manual assignment *replaced* that date's cycle day, so each
@@ -277,6 +278,13 @@ export async function migrateV1(kv, { today, now, decisions = {} }) {
       consumedAhead: overrides.map(o => pointer + dayOffset(o.date)).sort((a, b) => a - b),
       lastRolloverDate: addDays(today, -1), ...base }];
   }
+
+  const v2meta = { schemaVersion: 2, migratedFrom: { database: 'liftbuddy-db', at: now, sourceRecords: Object.keys(kv).length }, unmatchedFormChecks, v1Settings: settings };
+  const v2records = { exercises, routines, sequences, seqstate, overrides, dayrecords, importedWeights };
+  // Same function as an existing schema-2 database goes through, so there's one set of schema-3 rules.
+  const up = upgradeToV3({ ...v2records, drafts: [], meta: v2meta, backups: [{ id: 'v1-at-migration', records: Object.entries(kv).map(([key, value]) => ({ key, value })) }] }, { today });
+  const meta = up.stores ? up.stores.meta : v2meta;
+  const records = Object.fromEntries(Object.keys(v2records).map(s => [s, up.stores ? up.stores[s] : v2records[s]]));
 
   // ---------- validation report (§9 step 4): any mismatch blocks the commit ----------
   const checks = [];
@@ -293,7 +301,7 @@ export async function migrateV1(kv, { today, now, decisions = {} }) {
   // The next 28 days must look exactly as v1 shows them.
   const cycleV1 = settings.cycleMode ? (parsed[K.cycles] || []).find(c => c.id === settings.defaultCycleId) : null;
   const assigned = new Map(); weeks.forEach(([, w]) => Object.entries(w).forEach(([d, v]) => assigned.set(d, v)));
-  const v2view = project({ fromDate: today, days: PROJECTION_DAYS, seqState: seqstate[0] || null, sequence: activeSeq, overridesByDate: new Map(overrides.map(o => [o.date, o.value])) });
+  const v2view = project({ fromDate: today, days: PROJECTION_DAYS, seqState: records.seqstate[0] || null, sequence: activeSeq, overridesByDate: new Map(records.overrides.map(o => [o.date, o.value])) });
   const mismatches = v2view.filter(p => {
     const v1 = assigned.get(p.date) || (cycleV1 ? cycleV1.days[String(weekdayIndex(p.date) + 1)] : null);
     const expect = v1 === 'rest' ? 'rest' : (v1 && routineIdMap.get(v1)) || 'none';
@@ -301,10 +309,9 @@ export async function migrateV1(kv, { today, now, decisions = {} }) {
   });
   chk(`Next ${PROJECTION_DAYS} days match v1`, 0, mismatches.length);
 
-  const meta = { schemaVersion: 2, migratedFrom: { database: 'liftbuddy-db', at: now, sourceRecords: Object.keys(kv).length }, unmatchedFormChecks, v1Settings: settings };
-  const records = { exercises, routines, sequences, seqstate, overrides, dayrecords, importedWeights };
   // The final dataset must be valid as a whole: every record, unique ids, every reference resolves.
-  const invalid = [...validateDataset(records), ...validateMeta(meta)];
+  // If unreadable input stopped the upgrade itself, the blockers above already say why.
+  const invalid = !up.stores ? (blockers.length ? [] : up.problems) : [...new Set([...up.problems, ...validateDataset(records), ...validateMeta(meta)])];
   chk('Every record valid, unique, and linked', 0, invalid.length);
   if (invalid.length) blockers.push(...invalid.slice(0, 20).map(x => `Would create an invalid record: ${x}`));
   const unresolved = conflicts.filter(c => !c.chosen).length;
