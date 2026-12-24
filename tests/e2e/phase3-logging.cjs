@@ -12,6 +12,15 @@ const tick = (page, seconds) => page.clock.setFixedTime(new Date(new Date(`${T}T
 const slotA = v => v.slots.find(s => s.id === A.id), logged = s => s.entries.filter(e => !e.deleted);
 // Makes the n-th write to `store` in this page fail, once
 const failWrite = (page, store, n = 1) => page.evaluate(([store, n]) => { for (const m of ['put', 'add', 'delete']) { const f = IDBObjectStore.prototype[m]; IDBObjectStore.prototype[m] = function (...a) { if (this.name === store && n > 0 && --n === 0) throw new Error('injected'); return f.apply(this, a); }; } }, [store, n]);
+const addAnother = async (page, weight, o) => { const { add } = await call(page, 'startAdd', tap(undefined, o)); return { add, ...(await call(page, 'completeSlot', tap(weight, { ...o, add }))) }; };
+// Lets `other` get in between the two steps of ✓ in `page`: the first one is held open until the other tab's write is queued behind it.
+async function between(page, args, other, name, otherArgs) {
+  await page.evaluate(() => { const put = IDBObjectStore.prototype.put; window.held = false; window.go = false;
+    IDBObjectStore.prototype.put = function (...a) { const r = put.apply(this, a); if (this.name === 'drafts' && !window.held) { window.held = true; const wait = () => { if (!window.go) this.get('x').onsuccess = wait; }; wait(); } return r; }; });
+  await other.evaluate(() => { const t = IDBDatabase.prototype.transaction; window.queued = false; IDBDatabase.prototype.transaction = function (...a) { const r = t.apply(this, a); if (a[1] === 'readwrite') window.queued = true; return r; }; });
+  const first = call(page, 'completeSlot', args); await page.waitForFunction(() => window.held); const second = call(other, name, otherArgs); await other.waitForFunction(() => window.queued);
+  await page.evaluate(() => { window.go = true; }); return Promise.all([first, second]);
+}
 // Changes stored records directly, as no part of the app would
 const tamper = (page, store, f) => inApp(page, `async (db, store) => { const tx = (await db.openV2()).transaction(store, 'readwrite'), s = tx.objectStore(store); s.getAll().onsuccess = e => { for (const r of e.target.result) s.put((${f})(r)); }; await new Promise(r => { tx.oncomplete = r; }); }`, store);
 
@@ -53,12 +62,36 @@ const tests = {
     return [same(got.map(g => g.code), ['covered', 'covered', 'stale', 'stale']) && fixed.entry.weight === 145 && same(before, await stores(page)), { got: got.map(g => g.code) }];
   },
   async 'Correct to another exercise and Add another are atomic; undo puts the values back in the draft'({ page }) {
-    const { entry } = await call(page, 'completeSlot', tap(140)); await tick(page, 60); await call(page, 'completeSlot', tap(60, { exerciseId: x2, add: true })); await tick(page, 120); const before = await stores(page);
+    const { entry } = await call(page, 'completeSlot', tap(140)); await tick(page, 60); await addAnother(page, 60, { exerciseId: x2 }); await tick(page, 120); const before = await stores(page);
     await failWrite(page, 'entries', 2); const failed = await call(page, 'correctEntry', { ...at, seen: entry, exerciseId: x2, weight: 70 }), kept = same(before, await stores(page));
     const c = await call(page, 'correctEntry', { ...at, seen: entry, exerciseId: x2, weight: 70 }), v = slotA(await day(page)), s = await stores(page);
     await call(page, 'undoEntry', { ...at, seen: v.entries[0] }); const still = slotA(await day(page)); await call(page, 'undoEntry', { ...at, seen: still.entries[0] }); const open = slotA(await day(page));
     return [/injected/.test(failed.code) && kept && c.entry.correctedFrom === entry.id && c.entry.completedAt === entry.completedAt && same(v.entries.map(e => e.weight), [70, 60]) && s.entries.length === 3 && v.alternatives[1].last.weight === 60
       && still.entries.length === 1 && still.current === null && !open.covered && open.current.weight === 60 && open.current.exerciseId === x2, { v: v.entries.map(e => e.weight) }];
+  },
+  async 'PR9-L1: another tab types a newer weight, or cancels, before ✓ is saved: nothing is logged and the newer draft stays'({ page, open }) {
+    const b = await open(T), out = [];
+    const typed = await between(page, tap(100), b, 'saveDraft', tap(120)); let s = await stores(page); out.push([typed[0].code, typed[1].ok, s.entries.length, s.sessions.length, s.drafts[0].slots[A.id].weight]);
+    const gone = await between(page, tap(100), b, 'dropDraft', { ...at, slotId: A.id }); s = await stores(page); out.push([gone[0].code, gone[1].ok, s.entries.length, s.sessions.length, s.drafts.length]);
+    const both = await between(page, tap(100), b, 'completeSlot', tap(120)); s = await stores(page); out.push([both[0].code, both[1].ok, s.entries.length, s.entries[0].weight, s.drafts.length]);
+    return [same(out, [['stale', true, 0, 0, 120], ['stale', true, 0, 0, 0], ['stale', true, 1, 120, 0]]), { out }];
+  },
+  async 'PR9-L2: a second tab repeating an addition after it was saved adds nothing; an intentional identical one is saved'({ page, open }) {
+    await call(page, 'completeSlot', tap(140)); const { add } = await call(page, 'startAdd', tap()), b = await open(T), seen = slotA(await day(b)).current, args = tap(140, { add });
+    const a = await call(page, 'completeSlot', args), late = await call(b, 'completeSlot', { ...args, add: seen.action }), n = (await stores(page)).entries.length; await b.reload(NAV); await ready(b);
+    const later = await call(b, 'completeSlot', args), key = await call(b, 'saveDraft', tap(145, { add })), quiet = (await stores(page)).drafts.length, again = await addAnother(page, 140), stale = await call(b, 'completeSlot', args), s = await stores(page);
+    return [seen.action === add && a.entry.id === add && late.ok && late.entry.id === add && n === 2 && later.entry.id === add && key.code === 'stale' && quiet === 0 && again.ok && again.add !== add && stale.entry.id === add && s.entries.length === 3 && s.entries.every(e => e.weight === 140), { n, total: s.entries.length }];
+  },
+  async 'PR9-L2: an addition that failed to save is the same one after a reload; cancelled, it can\'t come back'({ page }) {
+    await call(page, 'completeSlot', tap(140)); const { add } = await call(page, 'startAdd', tap()); await failWrite(page, 'entries'); const failed = await call(page, 'completeSlot', tap(60, { add }));
+    await page.reload(NAV); await ready(page); const c = slotA(await day(page)).current, ok = await call(page, 'completeSlot', tap(c.weight, { add: c.action })), next = await call(page, 'startAdd', tap()); await call(page, 'dropDraft', { ...at, slotId: A.id, add: next.add });
+    const dead = await call(page, 'completeSlot', tap(60, { add: next.add })), s = await stores(page); return [/injected/.test(failed.code) && c.action === add && c.weight === 60 && ok.entry.id === add && dead.code === 'stale' && s.entries.length === 2 && s.drafts.length === 0, { dead: dead.code }];
+  },
+  async 'PR9-L3: damaged history is left out and reported, never changed, and today can still be logged'({ page }) {
+    const old = d => ({ ...tap(), date: d }); await call(page, 'completeSlot', { ...old('2026-12-08'), weight: 100 }); await call(page, 'completeSlot', { ...old('2026-12-10'), exerciseId: x2, weight: 300 });
+    await tamper(page, 'entries', `e => (e.weight === 300 ? { ...e, exerciseId: '${B.exerciseIds.find(x => !A.exerciseIds.includes(x))}' } : e)`); const before = await stores(page), v = await day(page), quiet = same(before, await stores(page));
+    const b = v.slots.find(s => s.id === B.id), r = await call(page, 'completeSlot', tap(105)), file = await inApp(page, `db => db.exportV2()`), problems = (await import('../../v2/js/migrate/backup-file.js')).validateV2Backup(file);
+    return [slotA(v).current.exerciseId === x1 && slotA(v).current.weight === 100 && b.alternatives.every(a => !a.last || a.last.weight !== 300) && v.skipped.length === 1 && v.skipped[0].store === 'entries' && quiet && r.ok && problems.some(p => /wasn't a choice/.test(p)), { skipped: v.skipped.map(x => x.why) }];
   },
   async 'drafts survive a reload, never count as history, and go when they no longer fit or get old'({ page, at: clock }) {
     await call(page, 'saveDraft', tap(77.5, { exerciseId: x2 })); await call(page, 'saveDraft', { ...at, routineId: OTHER.id, slotId: OTHER.slots[0].id, exerciseId: OTHER.slots[0].exerciseIds[0], weight: 5 });

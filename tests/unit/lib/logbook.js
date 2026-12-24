@@ -40,8 +40,9 @@ export function sound(d) {
 export const run = (d, f, args, c) => { const r = S[f](freeze(d), args, ctx(c)); return { ...r, data: apply(d, r.changes) }; };
 export const go = (d, f, args, c) => run(d, f, args, c).data;
 const at = (n, routineId) => ({ date: D(n), routineId });
-/** Logs one exercise, both steps. */
+/** Logs one exercise, all steps. `add: true` = a new addition; an id = that addition again. */
 export function done(d, n, routineId, slotId, exerciseId, weight, { add, sets, ...c } = {}) {
+  if (add === true) { const r = run(d, 'startAdd', { ...at(n, routineId), slotId, exerciseId }, c); d = r.data; add = r.add; }
   const args = { ...at(n, routineId), slotId, exerciseId, weight, sets, add }, p = S.prepareEntry(freeze(d), args, ctx(c)), prepared = apply(d, p.changes);
   return go(prepared, 'commitEntry', { ...args, entryId: p.entryId }, c);
 }

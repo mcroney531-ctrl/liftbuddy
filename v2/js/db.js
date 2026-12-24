@@ -349,17 +349,19 @@ export async function loadDay(date, routineId) {
 }
 const logged = (work, args, extra) => logTx(true, args, logging.needsHistory(args), (data, c) => work(data, args, { ...c, ...extra }));
 
-/** { date, routineId, slotId, exerciseId, weight | sets, add } */
+/** { date, routineId, slotId, exerciseId, weight | sets, add }: `add` = the action from startAdd, on a slot that's already logged. */
 export const saveDraft = args => logged(logging.saveDraft, args);
 export const dropDraft = args => logged(logging.dropDraft, args);
+/** "Add another". Resolves to { add }: pass it on with everything that belongs to this addition, retries included. */
+export const startAdd = args => logged(logging.startAdd, args, { newId: uuidv4() });
 
 const running = new Map(); // ✓ taps being saved: a repeat of one joins it
 /**
- * ✓ with the values on the screen; `add: true` for "Add another". Resolves to { entry } only once it's saved, so the
+ * ✓ with the values on the screen, and `add` for an addition. Resolves to { entry } only once it's saved, so the
  * check can show. If it fails, nothing of the entry exists and the draft still holds it: calling again retries it.
  */
 export function completeSlot(args) {
-  const { date, routineId, slotId, exerciseId, weight, sets, add } = args, key = JSON.stringify([date, routineId, slotId, exerciseId, weight ?? null, sets ?? null, !!add]);
+  const { date, routineId, slotId, exerciseId, weight, sets, add } = args, key = JSON.stringify([date, routineId, slotId, exerciseId, weight ?? null, sets ?? null, add ?? null]);
   if (!running.has(key)) running.set(key, (async () => {
     const { entryId } = await logged(logging.prepareEntry, args, { newId: uuidv4() });
     return logged(logging.commitEntry, { ...args, entryId });

@@ -62,16 +62,33 @@ test('✓ tried again: the same action keeps its entry id, through a failure or 
 });
 test('a slot is completed once; a second performance needs Add another, and overwrites nothing', () => {
   const a = done(make(), 20, PUSH, s1, X.bench, 135); for (const f of ['prepareEntry', 'saveDraft']) refused(() => run(a, f, tap(s1, X.bench, 140)), 'covered');
-  refused(() => run(a, 'commitEntry', tap(s1, X.incline, 50, { entryId: id('e', 900000) })), 'covered'); refused(() => run(make(), 'prepareEntry', tap(s1, X.bench, 135, { add: true })), 'stale');
+  refused(() => run(a, 'commitEntry', tap(s1, X.incline, 50, { entryId: id('e', 900000) })), 'covered'); refused(() => run(make(), 'prepareEntry', tap(s1, X.bench, 135, { add: id('e', 1) })), 'stale'); refused(() => run(make(), 'startAdd', tap(s1, X.bench)), 'stale');
   const b = done(a, 20, PUSH, s1, X.bench, 135, { add: true }); eq(b.entries.length, 2); same(b.entries[0], a.entries[0]);
   same(slotOf(b, 20, PUSH, s1).entries.map(e => e.weight), [135, 135]); eq(slotOf(b, 20, PUSH, s1).current, null);
 });
-test('Add another: its draft shows on the covered slot, can be cancelled, and isn\'t removed by a different action', () => {
-  let d = done(make(), 20, PUSH, s1, X.bench, 135); d = go(d, 'saveDraft', tap(s1, X.incline, 50, { add: true }));
-  const s = slotOf(d, 20, PUSH, s1); eq(s.entries.length, 1); same([s.current.exerciseId, s.current.weight], [X.incline, 50]);
-  same(go(d, 'dropDraft', on(20, { slotId: s1 })).drafts, []);
-  const p = run(d, 'prepareEntry', tap(s1, X.incline, 50, { add: true })), typed = go(p.data, 'saveDraft', tap(s1, X.incline, 55, { add: true }));
-  const e = go(typed, 'commitEntry', tap(s1, X.incline, 50, { add: true, entryId: p.entryId })); eq(e.entries.length, 2); eq(e.drafts[0].slots[s1].weight, 55);
+test('Add another: its draft shows on the covered slot, and only its own action can change or cancel it', () => {
+  let d = done(make(), 20, PUSH, s1, X.bench, 135); const started = run(d, 'startAdd', tap(s1, X.incline)), { add } = started; d = go(started.data, 'saveDraft', tap(s1, X.incline, 50, { add }));
+  same(run(d, 'startAdd', tap(s1, X.bench)), { add, changes: null, data: d }); // the open one is continued
+  const s = slotOf(d, 20, PUSH, s1); eq(s.entries.length, 1); same([s.current.exerciseId, s.current.weight, s.current.action], [X.incline, 50, add]);
+  same(go(d, 'dropDraft', on(20, { slotId: s1, add })).drafts, []); eq(run(d, 'dropDraft', on(20, { slotId: s1, add: id('e', 1) })).changes, null); eq(run(d, 'dropDraft', on(20, { slotId: s1 })).changes, null);
+});
+test('PR9-L1: only the action the draft still holds is saved; anything newer stays', () => {
+  const p = run(make(), 'prepareEntry', tap(s1, X.bench, 100)), commit = d => run(d, 'commitEntry', tap(s1, X.bench, 100, { entryId: p.entryId })), left = (d, w) => { const c = freeze(d); refused(() => commit(c), 'stale'); eq(slotOf(c, 20, PUSH, s1).current.weight, w); };
+  left(go(p.data, 'saveDraft', tap(s1, X.bench, 120)), 120); left(go(p.data, 'saveDraft', tap(s1, X.incline, 100)), 100); left(go(p.data, 'saveDraft', tap(s1, X.bench)), null); left(go(p.data, 'dropDraft', on(20, { slotId: s1 })), null); // cancelled
+  const q = run(p.data, 'prepareEntry', tap(s1, X.bench, 120)); left(q.data, 120); eq(go(q.data, 'commitEntry', tap(s1, X.bench, 120, { entryId: q.entryId })).entries[0].weight, 120); // a newer action isn't harmed
+  refused(() => run(make(), 'commitEntry', tap(s1, X.bench, 100, { entryId: id('e', 5) })), 'stale'); refused(() => run(p.data, 'commitEntry', tap(s1, X.bench, 105, { entryId: p.entryId })), 'stale'); // never prepared
+  eq(commit(go(p.data, 'saveDraft', tap(s2, X.fly, 30))).data.drafts[0].slots[s2].weight, 30); // another slot's draft doesn't matter, and stays
+  // the same for an addition
+  const a = run(done(make(), 20, PUSH, s1, X.bench, 135), 'startAdd', tap(s1, X.incline)), args = tap(s1, X.incline, 50, { add: a.add }), r = run(a.data, 'prepareEntry', args), save = d => run(d, 'commitEntry', { ...args, entryId: r.entryId }); eq(r.entryId, a.add);
+  const typed = go(r.data, 'saveDraft', { ...args, weight: 55 }); refused(() => save(typed), 'stale'); eq(slotOf(typed, 20, PUSH, s1).current.weight, 55); refused(() => save(go(r.data, 'dropDraft', on(20, { slotId: s1, add: a.add }))), 'stale'); eq(save(r.data).data.entries.length, 2);
+});
+test('PR9-L2: a late repeat of an addition is the same one; a new addition is new, even with identical values', () => {
+  const base = done(make(), 20, PUSH, s1, X.bench, 135), a = run(base, 'startAdd', tap(s1, X.bench)), args = tap(s1, X.bench, 135, { add: a.add }), one = done(a.data, 20, PUSH, s1, X.bench, 135, { add: a.add }); eq(one.entries.length, 2);
+  const again = run(one, 'prepareEntry', args); eq(again.changes, null); eq(again.entryId, a.add); const r = run(one, 'commitEntry', { ...args, entryId: again.entryId }); eq(r.changes, null); eq(r.entry.id, a.add); // however late, it says it's saved
+  const b = run(one, 'startAdd', tap(s1, X.bench)); assert.notEqual(b.add, a.add); eq(run(b.data, 'prepareEntry', args).changes, null); eq(slotOf(b.data, 20, PUSH, s1).current.action, b.add); // the old tab doesn't touch the new form
+  refused(() => run(b.data, 'saveDraft', args), 'stale'); const two = done(b.data, 20, PUSH, s1, X.bench, 135, { add: b.add }); same(two.entries.map(e => e.weight), [135, 135, 135]); eq(new Set(two.entries.map(e => e.id)).size, 3);
+  refused(() => run(one, 'saveDraft', { ...args, weight: 140 }), 'stale'); same(one.drafts, []); // a late keystroke doesn't open a new form
+  refused(() => run(one, 'prepareEntry', { ...args, weight: 140 }), 'stale'); const undone = go(one, 'undoEntry', on(20, { seen: one.entries[1] })); refused(() => run(undone, 'prepareEntry', args), 'stale'); // undone stays undone
 });
 test('drafts: kept per slot, own weight per exercise, and blank is kept as blank (L31)', () => {
   let d = done(done(make(), 10, PUSH, s1, X.bench, 135), 11, PUSH, s1, X.incline, 50); eq(slotOf(d, 20, PUSH, s1).current.exerciseId, X.incline);
@@ -125,7 +142,7 @@ test('damaged records of this workout refuse it; damage elsewhere doesn\'t block
   for (const f of [c => { c.entries[0].slotId = id('c', 99); }, c => { c.entries[0].weight = 'x'; }, c => { c.sessions[0].id = c.entries[0].sessionId = PUSH; }, c => { c.sessions.push({ ...c.sessions[0], id: PUSH }); }, c => { delete c.sessions[0].routineSnapshot; }, c => { c.sessions[0].deleted = true; }]) {
     const c = freeze(edit(d, f)); refused(() => S.prepareEntry(c, tap(s2, X.fly, 30), ctx()), 'damaged'); refused(() => S.commitEntry(c, tap(s2, X.fly, 30, { entryId: id('e', 1) }), ctx()), 'damaged'); refused(() => view(c, 20, PUSH), 'damaged');
   }
-  const past = edit(done(d, 10, PUSH, s2, X.fly, 25), c => { c.entries[1].weight = 'x'; }), v = view(past, 20, PUSH); eq(v.skipped.length, 1); assert.ok(S.commitEntry(freeze(past), tap(s2, X.fly, 30, { entryId: id('e', 900200) }), ctx()).entry);
+  const past = edit(done(d, 10, PUSH, s2, X.fly, 25), c => { c.entries[1].weight = 'x'; }), v = view(past, 20, PUSH); eq(v.skipped.length, 1); assert.ok(S.prepareEntry(freeze(past), tap(s2, X.fly, 30), ctx()).entryId);
   refused(() => view({ ...make(), routines: [] }, 20, PUSH), 'missing');
 });
 test('an unreadable draft is copied aside and doesn\'t block logging', () => {
@@ -137,6 +154,6 @@ test('drafts older than two weeks are cleaned up; entries they held stay', () =>
 });
 test('the scheduling engine and the status agree on done and partial', () => {
   for (const n of [0, 1, 2, 3]) { let d = sched.make(); const r = d.routines[0], args = i => ({ date: sched.MON, routineId: r.id, slotId: r.slots[i].id, exerciseId: r.slots[i].exerciseIds[0], weight: 5, entryId: id('e', 910000 + i) });
-    for (let i = 0; i < n; i++) d = { ...d, ...(({ sessions, entries }) => ({ sessions, entries: [...d.entries, ...entries] }))(S.commitEntry(d, args(i), ctx({ today: sched.MON })).changes) };
+    for (let i = 0; i < n; i++) { const c = ctx({ today: sched.MON, newId: args(i).entryId }), { drafts } = S.prepareEntry(d, args(i), c).changes, { sessions, entries } = S.commitEntry({ ...d, drafts }, args(i), c).changes; d = { ...d, sessions, entries: [...d.entries, ...entries] }; }
     const day = rollover(d, sched.ctx(sched.day(1))).data.dayrecords[0], s = S.sessionStatus(d.sessions[0], d.entries, { date: sched.MON, today: sched.day(1) }); eq(day.outcome, { missed: 'missed', partial: 'partial', complete: 'done' }[s]); eq(s, ['missed', 'partial', 'complete', 'complete'][n]); }
 });

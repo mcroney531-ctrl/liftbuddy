@@ -4,7 +4,8 @@
 // returns { changes, ... } with only the records to put (`changes: null` = nothing to do) and never touches its input.
 // Refusals are thrown as LogError with a `code`:
 //   weight       not a weight that can be entered          covered  the slot already has an entry
-//   alternative  not one of this slot's exercises          stale    what the screen showed has changed since
+//   alternative  not one of this slot's exercises          stale    what the screen showed has changed since, or the
+//                                                                  action was cancelled or replaced by a newer one
 //   slot, missing, empty, future                           damaged  this workout's saved records have a problem
 import { isDateKey, addDays } from './dates.js';
 import { isUuid, uuidv5Sync, NS } from './ids.js';
@@ -97,7 +98,7 @@ export function sessionStatus(session, entries, { date, today }) {
 
 /**
  * What the Day screen shows (§5.1). Per slot: `entries` when it's covered, and `current`, the selected exercise and
- * its weight. On a covered slot `current` is an "Add another" being filled in, otherwise null.
+ * its weight. On a covered slot `current` is an "Add another" being filled in, with its `action`; otherwise null.
  */
 export function dayView(data, { date, routineId, today }) {
   const w = workout(data, { date, routineId }), memory = recall(data), drafts = draftSlots(w);
@@ -106,10 +107,10 @@ export function dayView(data, { date, routineId, today }) {
     const entries = inSlot(w, s.id), d = drafts[s.id];
     const alternatives = s.exerciseIds.map(id => ({ exerciseId: id, name: known.get(id).name, archived: known.get(id).archived, last: memory.lastWeight(id) }));
     const open = s.exerciseIds.filter(usable), last = memory.lastExercise(routineId, s.id);
-    const pick = d ? d.exerciseId : entries.length ? null : open.includes(last) ? last : open[0] ?? null;
+    const pick = entries.length ? (d && d.pendingEntryId ? d.exerciseId : null) : d ? d.exerciseId : open.includes(last) ? last : open[0] ?? null;
     const typed = !!d && (d.weight !== undefined || !!(d.sets && d.sets.length)), prev = pick && memory.lastWeight(pick);
     return { id: s.id, num: s.num, label: s.label, required: s.required, covered: entries.length > 0, entries, alternatives,
-      current: pick && { exerciseId: pick, ...(typed ? valuesOf(d) : { weight: prev ? prev.weight : null }), typed, unsaved: !!(d && d.pendingEntryId) } };
+      current: pick && { exerciseId: pick, ...(typed ? valuesOf(d) : { weight: prev ? prev.weight : null }), typed, ...(entries.length ? { action: d && d.pendingEntryId } : { unsaved: !!(d && d.pendingEntryId) }) } };
   });
   return { date, routineId, name: w.name, colorId: w.colorId, session: w.session, status: sessionStatus(w.session, w.entries, { date, today }),
     progress: progress(w.slots, w.entries), slots, skipped: memory.skipped,
@@ -124,11 +125,12 @@ const slotFor = (w, slotId, exerciseId) => {
   if (!s.exerciseIds.includes(exerciseId)) no('alternative', 'That exercise isn\'t one of this slot\'s choices.');
   return s;
 };
-// `add` says which action the owner meant, so a late or stale one can't turn into the other.
+// `add` is the id of an "Add another" action (startAdd), or nothing for the slot's first ✓. Naming the action is what
+// tells a late retry of one addition from a new one: values and timing can't.
 const slotState = (w, slotId, add) => {
-  const covered = inSlot(w, slotId).length > 0;
+  const covered = inSlot(w, slotId).length > 0, d = draftSlots(w)[slotId];
   if (covered && !add) no('covered', 'This exercise is already logged. Check the workout again.');
-  if (!covered && add) no('stale', 'The logged exercise here was undone. Check the workout again.');
+  if (add && !(covered && d && d.pendingEntryId === add)) no('stale', 'This addition was saved, cancelled or changed. Check the workout again.');
 };
 const lastOf = (data, exerciseId) => { const l = recall(data).lastWeight(exerciseId); return l ? numbersIn(l) : []; };
 const draftOf = (w, slotId, exerciseId) => { const d = draftSlots(w)[slotId]; return d && d.exerciseId === exerciseId ? d : null; };
@@ -142,42 +144,58 @@ function draftChange(w, slots, now) {
 const without = (o, k) => Object.fromEntries(Object.entries(o).filter(([x]) => x !== k));
 
 /** Selecting an alternative or changing a weight. Without a weight, the exercise shows its own last one (L31). */
-export function saveDraft(data, { date, routineId, slotId, exerciseId, weight, sets, add = false }, { now }) {
+export function saveDraft(data, { date, routineId, slotId, exerciseId, weight, sets, add }, { now }) {
   const w = workout(data, { date, routineId }); slotFor(w, slotId, exerciseId); slotState(w, slotId, add);
   const old = draftOf(w, slotId, exerciseId), auto = weight === undefined && !(sets && sets.length);
   const next = { exerciseId, ...(auto ? {} : values({ weight, sets }, () => [...numbersIn(old), ...lastOf(data, exerciseId)])) };
-  if (old && old.pendingEntryId && same({ ...next, pendingEntryId: old.pendingEntryId }, old)) next.pendingEntryId = old.pendingEntryId; // still the same action
+  if (add) next.pendingEntryId = add; // an addition is one action, whatever is typed into it
+  else if (old && old.pendingEntryId && same({ ...next, pendingEntryId: old.pendingEntryId }, old)) next.pendingEntryId = old.pendingEntryId; // still the same action
   return { changes: draftChange(w, { ...draftSlots(w), [slotId]: next }, now) };
 }
-/** Drops a slot's draft (cancelling "Add another"), or with no slot only what no longer fits the workout. */
-export function dropDraft(data, { date, routineId, slotId }, { now }) {
-  const w = workout(data, { date, routineId });
-  return { changes: draftChange(w, without(draftSlots(w), slotId), now) };
+/** Drops a slot's draft, or with no slot only what no longer fits the workout. Cancelling an addition names it: only that one goes. */
+export function dropDraft(data, { date, routineId, slotId, add }, { now }) {
+  const w = workout(data, { date, routineId }), slots = draftSlots(w), d = slots[slotId];
+  if (slotId && (!d || (inSlot(w, slotId).length && d.pendingEntryId !== add))) return { changes: null };
+  return { changes: draftChange(w, without(slots, slotId), now) };
+}
+/** "Add another" (O18): a new action, with its own id from the start. One already being filled in is continued. */
+export function startAdd(data, { date, routineId, slotId, exerciseId }, { now, newId }) {
+  const w = workout(data, { date, routineId }), d = draftSlots(w)[slotId]; slotFor(w, slotId, exerciseId);
+  if (!inSlot(w, slotId).length) no('stale', 'The logged exercise here was undone. Check the workout again.');
+  if (d && d.pendingEntryId) return { add: d.pendingEntryId, changes: null };
+  return { add: newId, changes: draftChange(w, { ...draftSlots(w), [slotId]: { exerciseId, pendingEntryId: newId } }, now) };
 }
 
 /**
- * ✓, step 1: gives this action its entry id and saves it in the draft, before the entry itself. The same action tried
- * again, after a failure or a reload, gets the same id back; different values are a new action.
+ * ✓, step 1: puts the action's entry id and its exact values in the draft, before the entry itself. The same first ✓
+ * tried again, after a failure or a reload, gets the same id back; different values are a new action. An addition
+ * keeps its own id throughout.
  */
-export function prepareEntry(data, { date, routineId, slotId, exerciseId, weight, sets, add = false }, { today, now, newId }) {
-  const w = workout(data, { date, routineId }); slotFor(w, slotId, exerciseId); slotState(w, slotId, add); started(w, today);
-  const old = draftOf(w, slotId, exerciseId), v = { exerciseId, ...values({ weight, sets }, () => [...numbersIn(old), ...lastOf(data, exerciseId)]) };
-  const again = old && old.pendingEntryId && same(old, { ...v, pendingEntryId: old.pendingEntryId }), entryId = again ? old.pendingEntryId : newId;
-  return { entryId, changes: again ? null : draftChange(w, { ...draftSlots(w), [slotId]: { ...v, pendingEntryId: entryId } }, now) };
+export function prepareEntry(data, { date, routineId, slotId, exerciseId, weight, sets, add }, { today, now, newId }) {
+  const w = workout(data, { date, routineId }), old = draftOf(w, slotId, exerciseId), v = values({ weight, sets }, () => [...numbersIn(old), ...lastOf(data, exerciseId)]);
+  const had = add && w.entries.find(e => e.id === add);
+  if (had) { replayed(had, { slotId, exerciseId, v }); return { entryId: add, changes: null }; }
+  slotFor(w, slotId, exerciseId); slotState(w, slotId, add); started(w, today);
+  const again = isPending(old, { exerciseId, v }, old && old.pendingEntryId), entryId = add || (again ? old.pendingEntryId : newId);
+  return { entryId, changes: again ? null : draftChange(w, { ...draftSlots(w), [slotId]: { exerciseId, ...v, pendingEntryId: entryId } }, now) };
 }
+const isPending = (d, { exerciseId, v }, entryId) => !!d && !!entryId && same(d, { exerciseId, ...v, pendingEntryId: entryId });
 const started = (w, today) => { if (!w.session && w.date > today) no('future', 'That day hasn\'t come yet, so it can\'t be logged.'); };
 
-/** ✓, step 2: the session (with its snapshot, if it's the first entry), the entry and the draft, together. */
-export function commitEntry(data, { date, routineId, slotId, exerciseId, weight, sets, add = false, entryId }, { today, now }) {
+/**
+ * ✓, step 2: the session (with its snapshot, if it's the first entry), the entry and the draft, together. Only while the
+ * draft still holds exactly this action: if it was cancelled, or anything newer was typed, that stays and this is refused.
+ */
+export function commitEntry(data, { date, routineId, slotId, exerciseId, weight, sets, add, entryId }, { today, now }) {
   const w = workout(data, { date, routineId }), had = w.entries.find(e => e.id === entryId);
   const v = values({ weight, sets }, () => [...numbersIn(draftOf(w, slotId, exerciseId)), ...lastOf(data, exerciseId)]);
   if (had) return replayed(had, { slotId, exerciseId, v });
   slotFor(w, slotId, exerciseId); slotState(w, slotId, add); started(w, today);
+  if (!isPending(draftOf(w, slotId, exerciseId), { exerciseId, v }, entryId)) no('stale', 'This was cancelled or changed before it was saved. Check the workout again.');
   const session = w.session ? { ...w.session, updatedAt: now } : { id: uuidv5Sync(NS.session, `${date}:${routineId}`), date, routineId,
     routineSnapshot: { name: w.name, colorId: w.colorId, slots: w.slots.map(({ id, num, label, required, exerciseIds }) => ({ id, num, label, required, exerciseIds })) }, updatedAt: now, deleted: false };
-  const entry = newEntry(data, { id: entryId, sessionId: session.id, slotId, exerciseId, v, completedAt: now, now }), drafts = draftSlots(w), d = drafts[slotId];
-  const keep = add && d && d.pendingEntryId !== entryId; // another addition is being filled in: it isn't this one's to remove
-  return result(w, session, [entry], draftChange(w, keep ? drafts : without(drafts, slotId), now), { entry });
+  const entry = newEntry(data, { id: entryId, sessionId: session.id, slotId, exerciseId, v, completedAt: now, now });
+  return result(w, session, [entry], draftChange(w, without(draftSlots(w), slotId), now), { entry });
 }
 // The action already went through: say so. If the entry has changed since, it isn't this action's any more.
 const replayed = (e, { slotId, exerciseId, v }) => (live(e) && e.slotId === slotId && e.exerciseId === exerciseId && same(valuesOf(e), v) ? { changes: null, entry: e }
