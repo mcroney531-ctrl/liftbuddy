@@ -235,7 +235,7 @@ On Save, for the plan state being edited (pointer *p*, revision *r*, pending occ
    - otherwise it's the *k*-th use of its row counted from *A*, and it maps to the *k*-th use of that row counted from the new pointer.
 
    Pins with an older revision, or an occurrence before *p*, are **not touched**. They're spent.
-5. **Recorded misses** follow their workout. Each missed occurrence at or after *p* is renumbered as in step 4 and kept in `carriedMisses`, unless its row was removed or now holds a different step: that's a new occurrence, which can be missed. DayRecords aren't touched.
+5. **Recorded misses** follow their workout. Each missed occurrence at or after *p* is renumbered as in step 4 and kept in `carriedMisses`, unless its row was removed or now holds a different step: that's a new occurrence, which can be missed. DayRecords aren't touched. Validation refuses a carried miss unless its date has a `missed` rotation DayRecord, on a settled day, for the same workout, from an earlier revision of the active plan. A day can't be carried twice, or for an occurrence the current revision already records as missed.
 6. The plan, `SeqState` and the remapped pins are written in one transaction.
 
 **Which states are remapped.** Editing the active plan remaps the current state. Editing the plan of a pending activation remaps that state's start row and pins, and `effectiveDate` stays. If it's the same plan in both, both are remapped, each with its own new revision. Editing any other plan only saves its steps. Renaming never issues a revision.
@@ -407,3 +407,4 @@ Where the text above left room. GPT accepted these in the PR #8 review.
 | **S2** A default start changed between preview and save | Bound to the preview (§6.0) |
 | **S3** A changed occurrence behind the same workout name | Changes compare the full identity (§6.0) |
 | **S4** Damaged logging data moved the rotation | Checked before any day is settled (§5.2) |
+| A carried miss without a real missed day behind it | Refused by validation (§7.2, step 5) |

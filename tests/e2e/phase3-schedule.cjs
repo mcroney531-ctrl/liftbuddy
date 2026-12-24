@@ -84,6 +84,16 @@ const tests = {
     await inApp(page, `db => db.rolloverNow()`); const rolled = await attempt({ ...fresh, today: '2026-12-17' });
     return [other === 'stale' && midnight === 'stale' && rolled === 'stale' && quiet, { other, midnight, rolled }];
   },
+  async 'PR8: a carried miss survives two edits and a restore on another device; a made-up one is refused'({ page, open, at }) {
+    await at(page, '2026-12-22'); await inApp(page, `db => db.rolloverNow()`);
+    for (let i = 0; i < 2; i++) { const p = (await stores(page)).sequences[0]; await save(page, 'editPlan', { sequenceId: p.id, rows: p.steps.map((step, from) => ({ from, step })).reverse() }); }
+    const file = await inApp(page, `db => db.exportV2()`), other = await open('2026-12-22', 'empty');
+    const fake = structuredClone(file); fake.stores.seqstate[0].carriedMisses = [{ n: 0, date: '2026-12-30' }];
+    const refused = await inApp(other, `(db, b, { attempt }) => attempt(() => db.importV2(b))`, fake); await inApp(other, `(db, b) => db.importV2(b)`, file);
+    const kept = same(file.stores, await stores(other)); await at(other, '2026-12-23'); await inApp(other, `db => db.rolloverNow()`);
+    const s = await stores(other), last = s.dayrecords.find(d => d.date === '2026-12-22');
+    return [refused === 'refused' && kept && same(file.stores.seqstate[0].carriedMisses.map(m => m.date), ['2026-12-21']) && last.reason === 'repeat-miss', { refused, carried: s.seqstate[0].carriedMisses, last: last.outcome }];
+  },
   async 'PR8-S2: a workout logged in another tab after an activation preview makes the save stale'({ page, open }) {
     const id = (await stores(page)).sequences[0].id, args = { sequenceId: id, row: 0 };
     const p = await inApp(page, `(db, args) => db.previewSchedule('activate', args)`, args);
@@ -143,7 +153,7 @@ const tests = {
     const at = (page, date) => page.clock.setFixedTime(noon(date));
     const enter = async (c, date) => { const page = await c.newPage(); await at(page, date); await page.goto(s.url, NAV); await ready(page); return page; };
     const restored = async (c, date) => { const page = await enter(c, date); await inApp(page, `(db, b) => db.importV2(b)`, BACKUP); await page.reload(NAV); await ready(page); return page; };
-    const open = async (date, fresh) => (fresh ? restored(await context(), date) : enter(ctx, date)); // fresh = its own storage
+    const open = async (date, fresh) => (!fresh ? enter(ctx, date) : fresh === 'empty' ? enter(await context(), date) : restored(await context(), date)); // fresh = its own storage
     let pass = false, detail;
     try {
       const page = await restored(ctx, '2026-12-16');

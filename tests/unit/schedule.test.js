@@ -3,6 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { act, project, nextStep, rollover, rolloverDue, scheduleDay, canUndo, defaultEffectiveDate, scheduleProblems, ticket } from '../../v2/js/model/schedule.js';
 import { addDays } from '../../v2/js/model/dates.js';
+import { readFileSync } from 'node:fs';
+import { prepareV2Backup } from '../../v2/js/migrate/backup-file.js';
 import { uuidv5, uuidv5Sync, NS } from '../../v2/js/model/ids.js';
 import { make, plan, PLAN, PPRL, UL, R, MON, day, st, pinOn, rec, run, go, roll, log, view, past, refused, ctx } from './lib/sched.js';
 
@@ -339,6 +341,37 @@ test('PR8-S1: a recorded miss follows its workout through one edit after another
   // another workout in that row, or a new activation, is a new occurrence and can be missed
   const other = go(twiceDue(), WED, 'editPlan', { sequenceId: PPRL, rows: [{ from: 0, step: R.Upper }, ...ROWS([1, 2, 3])] }); eq(nextStep(other, WED).missedOn, null); eq(past(roll(other, THU), WED, 1), 'Upper:missed');
   const again = go(twiceDue(), WED, 'activate', { sequenceId: PPRL, row: 0, effectiveDate: WED }); eq(nextStep(again, WED).missedOn, null); eq(past(roll(again, THU), WED, 1), 'Push:missed');
+});
+test('PR8: a carried miss must stand for a real missed day', () => {
+  const fake = make(); st(fake).carriedMisses = [{ n: 0, date: '2026-12-30' }]; // the review's reproduction
+  assert.ok(scheduleProblems(fake).some(p => /no missed workout is recorded/.test(p)));
+  const good = go(twiceDue(), WED, 'editPlan', { sequenceId: PPRL, rows: ROWS([3, 1, 0, 2]) }); // Legs, Pull, Push, rest
+  same(st(good).carriedMisses, [{ n: 2, date: MON }, { n: 5, date: TUE }]); same(scheduleProblems(good), []);
+  const day0 = d => rec(d, MON), cases = {
+    'no record that day': [d => { st(d).carriedMisses[0].date = addDays(MON, -5); }, /no missed workout/],
+    'the record was removed': [d => { day0(d).deleted = true; }, /no missed workout/],
+    'the workout was done': [d => { day0(d).outcome = 'done'; }, /no missed workout/],
+    'a hand-placed workout': [d => { day0(d).source = 'manual'; }, /no missed workout/],
+    'a day that isn\'t settled yet': [d => { day0(d).date = st(d).carriedMisses[0].date = FRI; }, /no missed workout/],
+    'another workout': [d => { st(d).carriedMisses[0].n = 0; }, /a different workout/],
+    'another plan': [d => { day0(d).sequenceId = UL; }, /earlier revision of the active plan/],
+    'the current revision': [d => { day0(d).rev = st(d).rev; }, /earlier revision of the active plan/],
+    'a revision still to come': [d => { day0(d).rev = 9; }, /earlier revision of the active plan/],
+    'a record without its revision': [d => { delete day0(d).rev; }, /earlier revision of the active plan/],
+    'no active plan': [d => { st(d).sequenceId = null; }, /earlier revision of the active plan/],
+    'one day carried twice': [d => st(d).carriedMisses.push({ n: 6, date: MON }), /carried twice/],
+    'already missed in this revision': [d => d.dayrecords.push({ ...day0(d), id: R.Push, date: addDays(MON, -1), rev: st(d).rev, occurrence: 2 }), /already records a miss/],
+  };
+  for (const [name, [f, why]] of Object.entries(cases)) { const d = structuredClone(good); f(d); assert.ok(scheduleProblems(d).some(p => why.test(p)), `${name}: ${scheduleProblems(d)}`); }
+});
+test('PR8: carried misses survive a backup and more edits, and still count', () => {
+  const file = JSON.parse(readFileSync(new URL('../fixtures/schema2-backups.json', import.meta.url), 'utf8')).cycle;
+  const restore = d => { const r = prepareV2Backup(JSON.parse(JSON.stringify({ ...file, stores: d }))); same(r.problems, []); return r.backup.stores; };
+  const T = '2026-12-22', reversed = d => ({ sequenceId: st(d).sequenceId, rows: d.sequences.find(p => p.id === st(d).sequenceId).steps.map((step, from) => ({ from, step })).reverse() });
+  let d = roll(restore(file.stores), T), missedOn = nextStep(d, T).missedOn; eq(missedOn, '2026-12-21');
+  for (let i = 0; i < 3; i++) { d = restore(go(d, T, 'editPlan', reversed(d))); eq(st(d).carriedMisses.length, 1); eq(nextStep(d, T).missedOn, missedOn); }
+  const t = roll(d, '2026-12-23'); eq(rec(t, T).reason, 'repeat-miss');
+  const fake = structuredClone(d); st(fake).carriedMisses[0].date = '2026-12-20'; assert.ok(prepareV2Backup({ ...file, stores: fake }).problems.length);
 });
 test('PR8-S1: two missed records for one occurrence make a dataset invalid', () => {
   const d = roll(make(), TUE); assert.deepEqual(scheduleProblems(d), []);
