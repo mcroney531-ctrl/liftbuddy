@@ -73,6 +73,11 @@ jobs:
           LB_BROWSER: ${{ matrix.browser }}
           LB_DEVICE: ${{ matrix.device }}
         run: node tests/e2e/phase3-schedule.cjs
+      - name: Phase 3 logging transaction tests
+        env:
+          LB_BROWSER: ${{ matrix.browser }}
+          LB_DEVICE: ${{ matrix.device }}
+        run: node tests/e2e/phase3-logging.cjs
       - name: v1 regression suite
         if: matrix.browser == 'chromium'
         env:

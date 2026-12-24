@@ -599,3 +599,22 @@ Following the owner + GPT walkthrough (PRODUCT_DECISIONS), the two Phase 3 gates
 **New platform requirement:** Web Locks (Chrome 69+, Safari 15.4+). Without it, the app is read-only. Two additions at cutover: a small `liftbuddy-control` database and a `/lb-release.json` file in each deploy (ROLLBACK_SPEC §2.1).
 
 **Nothing here is implemented or authorized.**
+
+## 18. Settled while building the logging core (slice 3.3)
+
+`model/carryover.js` holds §6 and §6.1, `model/session.js` holds §5 and §5.1, and `db.js` holds the transactions. Nothing in the approved rules changed. Where they left room:
+
+| Point | What the code does |
+|---|---|
+| **✓ on a slot that's already logged** | Refused, in the same transaction that would write it. Only **Add another** creates a second entry, so a stale tab or a late tap can't. |
+| **`pendingEntryId`** | The first of ✓'s two writes stores the id **and the exact values** in the draft. The same values tried again are the same action and keep the id. Different values are a new action. A retry that already went through reports success; if that entry has changed or been undone since, it's refused. |
+| **Correct and undo** | They need no pending id. Each one names the entry as it was shown, and is refused if that entry has changed or is gone, so neither can apply twice or over another tab's change. |
+| **Add another, in progress** | Kept as the draft of a covered slot. Day shows it beside the saved entries. |
+| **Undo while the slot has another entry** | The slot is still covered, so its draft isn't restored. That would open an Add another the owner didn't ask for. |
+| **Undoing the last entry of a finished workout** | Also clears `finishedAt`: there's nothing left to have finished. |
+| **Finish** | Only for a partial workout. It does nothing on a complete one and is refused with nothing logged. |
+| **Days to come** | A workout can't be started on a future date. One already started can always continue, for example after flying west. |
+| **Weights outside the input limits** (Q-H) | Accepted only if that number is already stored: the exercise's last weight, the draft or the entry being corrected. − on 2,500 goes to 2,000; + leaves it. |
+| **Per-set entries** | Store `sets` and no `weight`, so there's one source for the carryover weight. |
+| **Damaged records** | Problems in **this** workout's records refuse the write. Unreadable history elsewhere doesn't block logging: it's left out of carryover and returned in `skipped`, for the screen to report. An unreadable draft is copied to `quarantine` before it's replaced. |
+| **Old drafts** | `pruneDrafts()` removes those more than 14 days old. The app calls it at boot from slice 3.4. |
