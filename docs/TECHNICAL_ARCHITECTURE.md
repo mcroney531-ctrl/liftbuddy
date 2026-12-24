@@ -610,7 +610,8 @@ Following the owner + GPT walkthrough (PRODUCT_DECISIONS), the two Phase 3 gates
 | **`pendingEntryId`** | The first of ✓'s two writes stores the id **and the exact values** in the draft. The same values tried again are the same action and keep the id. Different values are a new action. The second write goes through **only while the draft still holds exactly that action**: if it was cancelled, or anything newer was typed, the newer state stays and the save is refused (PR #9, L1). |
 | **Correct and undo** | They need no pending id. Each one names the entry as it was shown, and is refused if that entry has changed or is gone, so neither can apply twice or over another tab's change. |
 | **Add another** | `startAdd()` gives the addition its own id **when it's opened**, and that id becomes the entry's. Everything about it names that id. A repeat after it was saved, however late and from any tab, reports the same entry; if that entry has changed or been undone since, it's refused. A new addition is always a new id, even with identical values (PR #9, L2). While it's open it's the draft of a covered slot, shown beside the saved entries. |
-| **Two tabs, one draft** | The last action wins: ✓ on what a tab shows is a newer action than another tab's typing. |
+| **✓ on an outdated screen** | ✓ passes back the slot's draft as the screen showed it (`seen`). If another tab has changed or cleared it since, the tap is refused and the newer draft stays; the screen should reload and say why. Trying the same action again is always allowed. Typing isn't checked this way: the last thing typed is the draft. |
+| **Entries whose session is gone** | They're looked up under the workout's own id, so a new session can't silently adopt them. That workout is refused as damaged, with every record kept; other workouts aren't affected (PR #9, L3). |
 | **Undo while the slot has another entry** | The slot is still covered, so its draft isn't restored. That would open an Add another the owner didn't ask for. |
 | **Undoing the last entry of a finished workout** | Also clears `finishedAt`: there's nothing left to have finished. |
 | **Finish** | Only for a partial workout. It does nothing on a complete one and is refused with nothing logged. |
@@ -621,4 +622,11 @@ Following the owner + GPT walkthrough (PRODUCT_DECISIONS), the two Phase 3 gates
 | **New dataset checks** (PR #9, L3) | An entry's exercise must be one of its slot's choices in the session's snapshot, and a correction must be of an entry in the same session and slot. Restore refuses a file that breaks either. |
 | **The same observation** (PR #9, L4) | Equal ids compare equal, and nothing else is compared (ROLLBACK_SPEC §5.4). |
 | **An unreadable draft** | Copied to `quarantine` before it's replaced. |
-| **Old drafts** | `pruneDrafts()` removes those more than 14 days old. The app calls it at boot from slice 3.4. |
+| **Old drafts** | `pruneDrafts()` removes those more than 14 days old. Nothing calls it, and nothing may until gate G2 is met. |
+
+**Mandatory integration gates (GPT, PR #9 review).** Both must be enforced and tested before the Day screen ships.
+
+| Gate | Requirement |
+|---|---|
+| **G1** | The schedule rollover settles **before** a past-dated workout is logged or corrected, also when the action crosses midnight. A backfilled entry must never advance a rotation that hadn't been settled yet. |
+| **G2** | Draft pruning tells dormant drafts from recoverable pending completions and partial workouts still in progress. Recoverable work is never deleted only because its workout date is more than 14 days old. |

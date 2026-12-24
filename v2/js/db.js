@@ -317,7 +317,7 @@ export async function saveSchedule(name, args, seen) {
 const LOG_STORES = ['routines', 'exercises', 'sessions', 'entries', 'drafts', 'importedWeights'];
 
 // Runs one of session.js's functions on what's stored now, and writes its result: all in one transaction. A write reads
-// only that day's workouts, unless `history` is asked for. New sessions and entries are added, never put: even an id
+// only that day's workouts (and entries left under this one's id without a session), unless `history` is asked for. New sessions and entries are added, never put: even an id
 // that's somehow taken can't replace another record.
 async function logTx(write, { date, routineId }, history, work) {
   let out;
@@ -334,7 +334,7 @@ async function logTx(write, { date, routineId }, history, work) {
     };
     const base = [whole('routines'), whole('exercises')], draft = st('drafts').get(`${date}:${routineId}`);
     if (history) all([...base, whole('sessions'), draft, whole('importedWeights'), whole('entries')], got => go(got.slice(0, 5), got[5]));
-    else all([...base, st('sessions').index('by_date').getAll(date), draft], got => all(got[2].map(s => st('entries').index('by_session').getAll(s.id)), e => go(got, e.flat())));
+    else all([...base, st('sessions').index('by_date').getAll(date), draft], got => all([...new Set([logging.workoutId(date, routineId), ...got[2].map(s => s.id)])].map(id => st('entries').index('by_session').getAll(id)), e => go(got, e.flat())));
   });
   return out;
 }
@@ -357,8 +357,10 @@ export const startAdd = args => logged(logging.startAdd, args, { newId: uuidv4()
 
 const running = new Map(); // ✓ taps being saved: a repeat of one joins it
 /**
- * ✓ with the values on the screen, and `add` for an addition. Resolves to { entry } only once it's saved, so the
- * check can show. If it fails, nothing of the entry exists and the draft still holds it: calling again retries it.
+ * ✓ with the values on the screen, `seen` (the slot's draft it showed: from loadDay, or the last saveDraft or startAdd),
+ * and `add` for an addition. Resolves to { entry } only once it's saved, so the
+ * check can show. If it fails, nothing of the entry exists and the draft still holds it: calling again with the same values retries it;
+ * for other values, load the day again first.
  */
 export function completeSlot(args) {
   const { date, routineId, slotId, exerciseId, weight, sets, add } = args, key = JSON.stringify([date, routineId, slotId, exerciseId, weight ?? null, sets ?? null, add ?? null]);
@@ -382,7 +384,7 @@ export async function resolveWeight(seen, choice) {
     const at = new Date(); tx.objectStore('importedWeights').put(resolveUncertain(w, choice, { today: toKey(at), now: at.getTime() }));
   }));
 }
-/** At boot: removes drafts more than two weeks old. */
+/** Removes drafts more than two weeks old. Nothing calls it yet: gate G2 comes first (TECHNICAL_ARCHITECTURE §18). */
 export const pruneDrafts = () => atomic(true, ['drafts'], (tx, all) => all([tx.objectStore('drafts').getAll()], ([list]) => { for (const id of logging.oldDrafts(list, toKey(new Date()))) tx.objectStore('drafts').delete(id); }));
 
 /* ---------------- v1: read-only ---------------- */

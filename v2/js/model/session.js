@@ -58,10 +58,14 @@ const valuesOf = r => (r.sets && r.sets.length ? { sets: r.sets.map(s => ({ weig
 
 /* ---------------- one workout: a routine on a date ---------------- */
 
+/** The id of its session, whether or not there is one yet. */
+export const workoutId = (date, routineId) => uuidv5Sync(NS.session, `${date}:${routineId}`);
+
 // Everything that's saved for it, checked. The template is the session's own snapshot once there is one.
 function workout(data, { date, routineId }) {
   if (!isDateKey(date) || !isUuid(routineId)) throw new TypeError('a workout is a date and a routine');
-  const sessions = (data.sessions || []).filter(s => s && s.date === date && s.routineId === routineId), ids = new Set(sessions.map(s => s.id));
+  // Entries are looked up under the workout's own id too: if their session is gone, a new one would silently adopt them.
+  const sessions = (data.sessions || []).filter(s => s && s.date === date && s.routineId === routineId), ids = new Set([workoutId(date, routineId), ...sessions.map(s => s.id)]);
   const entries = (data.entries || []).filter(e => e && ids.has(e.sessionId));
   check(data, sessions, entries);
   const session = sessions[0] || null, routine = (data.routines || []).find(r => r.id === routineId && live(r));
@@ -99,6 +103,7 @@ export function sessionStatus(session, entries, { date, today }) {
 /**
  * What the Day screen shows (§5.1). Per slot: `entries` when it's covered, and `current`, the selected exercise and
  * its weight. On a covered slot `current` is an "Add another" being filled in, with its `action`; otherwise null.
+ * `seen` is the slot's stored draft (null = none): ✓ passes it back, to show which one was on the screen.
  */
 export function dayView(data, { date, routineId, today }) {
   const w = workout(data, { date, routineId }), memory = recall(data), drafts = draftSlots(w);
@@ -109,7 +114,7 @@ export function dayView(data, { date, routineId, today }) {
     const open = s.exerciseIds.filter(usable), last = memory.lastExercise(routineId, s.id);
     const pick = entries.length ? (d && d.pendingEntryId ? d.exerciseId : null) : d ? d.exerciseId : open.includes(last) ? last : open[0] ?? null;
     const typed = !!d && (d.weight !== undefined || !!(d.sets && d.sets.length)), prev = pick && memory.lastWeight(pick);
-    return { id: s.id, num: s.num, label: s.label, required: s.required, covered: entries.length > 0, entries, alternatives,
+    return { id: s.id, num: s.num, label: s.label, required: s.required, covered: entries.length > 0, entries, alternatives, seen: d ?? null,
       current: pick && { exerciseId: pick, ...(typed ? valuesOf(d) : { weight: prev ? prev.weight : null }), typed, ...(entries.length ? { action: d && d.pendingEntryId } : { unsaved: !!(d && d.pendingEntryId) }) } };
   });
   return { date, routineId, name: w.name, colorId: w.colorId, session: w.session, status: sessionStatus(w.session, w.entries, { date, today }),
@@ -143,14 +148,14 @@ function draftChange(w, slots, now) {
 }
 const without = (o, k) => Object.fromEntries(Object.entries(o).filter(([x]) => x !== k));
 
-/** Selecting an alternative or changing a weight. Without a weight, the exercise shows its own last one (L31). */
+/** Selecting an alternative or changing a weight. Without a weight, the exercise shows its own last one (L31). Returns the draft as `seen`. */
 export function saveDraft(data, { date, routineId, slotId, exerciseId, weight, sets, add }, { now }) {
   const w = workout(data, { date, routineId }); slotFor(w, slotId, exerciseId); slotState(w, slotId, add);
   const old = draftOf(w, slotId, exerciseId), auto = weight === undefined && !(sets && sets.length);
   const next = { exerciseId, ...(auto ? {} : values({ weight, sets }, () => [...numbersIn(old), ...lastOf(data, exerciseId)])) };
   if (add) next.pendingEntryId = add; // an addition is one action, whatever is typed into it
   else if (old && old.pendingEntryId && same({ ...next, pendingEntryId: old.pendingEntryId }, old)) next.pendingEntryId = old.pendingEntryId; // still the same action
-  return { changes: draftChange(w, { ...draftSlots(w), [slotId]: next }, now) };
+  return { seen: next, changes: draftChange(w, { ...draftSlots(w), [slotId]: next }, now) };
 }
 /** Drops a slot's draft, or with no slot only what no longer fits the workout. Cancelling an addition names it: only that one goes. */
 export function dropDraft(data, { date, routineId, slotId, add }, { now }) {
@@ -162,21 +167,24 @@ export function dropDraft(data, { date, routineId, slotId, add }, { now }) {
 export function startAdd(data, { date, routineId, slotId, exerciseId }, { now, newId }) {
   const w = workout(data, { date, routineId }), d = draftSlots(w)[slotId]; slotFor(w, slotId, exerciseId);
   if (!inSlot(w, slotId).length) no('stale', 'The logged exercise here was undone. Check the workout again.');
-  if (d && d.pendingEntryId) return { add: d.pendingEntryId, changes: null };
-  return { add: newId, changes: draftChange(w, { ...draftSlots(w), [slotId]: { exerciseId, pendingEntryId: newId } }, now) };
+  if (d && d.pendingEntryId) return { add: d.pendingEntryId, seen: d, changes: null };
+  const next = { exerciseId, pendingEntryId: newId }; return { add: newId, seen: next, changes: draftChange(w, { ...draftSlots(w), [slotId]: next }, now) };
 }
 
 /**
  * ✓, step 1: puts the action's entry id and its exact values in the draft, before the entry itself. The same first ✓
  * tried again, after a failure or a reload, gets the same id back; different values are a new action. An addition
- * keeps its own id throughout.
+ * keeps its own id throughout. `seen` is the slot's draft as it was on the screen: if another tab has changed it since,
+ * the tap is refused and the newer draft stays.
  */
-export function prepareEntry(data, { date, routineId, slotId, exerciseId, weight, sets, add }, { today, now, newId }) {
+export function prepareEntry(data, { date, routineId, slotId, exerciseId, weight, sets, add, seen }, { today, now, newId }) {
+  if (seen === undefined) throw new TypeError('✓ needs the draft that was shown (null for none)');
   const w = workout(data, { date, routineId }), old = draftOf(w, slotId, exerciseId), v = values({ weight, sets }, () => [...numbersIn(old), ...lastOf(data, exerciseId)]);
   const had = add && w.entries.find(e => e.id === add);
   if (had) { replayed(had, { slotId, exerciseId, v }); return { entryId: add, changes: null }; }
   slotFor(w, slotId, exerciseId); slotState(w, slotId, add); started(w, today);
   const again = isPending(old, { exerciseId, v }, old && old.pendingEntryId), entryId = add || (again ? old.pendingEntryId : newId);
+  if (!again && !same(draftSlots(w)[slotId] ?? null, seen)) no('stale', 'This was changed in another tab. Check the workout again.');
   return { entryId, changes: again ? null : draftChange(w, { ...draftSlots(w), [slotId]: { exerciseId, ...v, pendingEntryId: entryId } }, now) };
 }
 const isPending = (d, { exerciseId, v }, entryId) => !!d && !!entryId && same(d, { exerciseId, ...v, pendingEntryId: entryId });
@@ -192,7 +200,7 @@ export function commitEntry(data, { date, routineId, slotId, exerciseId, weight,
   if (had) return replayed(had, { slotId, exerciseId, v });
   slotFor(w, slotId, exerciseId); slotState(w, slotId, add); started(w, today);
   if (!isPending(draftOf(w, slotId, exerciseId), { exerciseId, v }, entryId)) no('stale', 'This was cancelled or changed before it was saved. Check the workout again.');
-  const session = w.session ? { ...w.session, updatedAt: now } : { id: uuidv5Sync(NS.session, `${date}:${routineId}`), date, routineId,
+  const session = w.session ? { ...w.session, updatedAt: now } : { id: workoutId(date, routineId), date, routineId,
     routineSnapshot: { name: w.name, colorId: w.colorId, slots: w.slots.map(({ id, num, label, required, exerciseIds }) => ({ id, num, label, required, exerciseIds })) }, updatedAt: now, deleted: false };
   const entry = newEntry(data, { id: entryId, sessionId: session.id, slotId, exerciseId, v, completedAt: now, now });
   return result(w, session, [entry], draftChange(w, without(draftSlots(w), slotId), now), { entry });
@@ -248,5 +256,5 @@ export function finishSession(data, { date, routineId, finished }, { today, now 
   return result(w, { ...rest, ...(finished ? { finishedAt: now } : {}), updatedAt: now }, [], {}, {});
 }
 
-/** Ids of drafts more than two weeks old (§5.1). */
+/** Ids of drafts more than two weeks old (§5.1). Not to be used at boot before gate G2 is met (§18): age alone doesn't say a draft is abandoned. */
 export const oldDrafts = (drafts, today) => drafts.filter(d => !validateRecord('drafts', d) && d.date < addDays(today, -14)).map(d => d.id);

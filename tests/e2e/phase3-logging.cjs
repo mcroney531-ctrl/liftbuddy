@@ -6,7 +6,8 @@ const { BACKUP, NAV, ready, inApp, stores, same, runAll } = require('./lib/app.c
 const T = '2026-12-16', R = BACKUP.stores.routines.find(r => r.slots.some(s => s.exerciseIds.length > 1) && r.slots.length > 1), OTHER = BACKUP.stores.routines.find(r => r.id !== R.id);
 const A = R.slots.find(s => s.exerciseIds.length > 1), B = R.slots.find(s => s !== A), [x1, x2] = A.exerciseIds, at = { date: T, routineId: R.id };
 const tap = (weight, o) => ({ ...at, slotId: A.id, exerciseId: x1, weight, ...o });
-const call = (page, name, args) => inApp(page, `async (db, [name, args]) => { try { return { ok: true, ...(await db[name](args)) }; } catch (e) { return { code: e.code || e.kind || String(e) }; } }`, [name, args]);
+// ✓ goes out with the draft this page shows now, unless the test gives an older one as `seen`
+const call = (page, name, args) => inApp(page, `async (db, [name, args]) => { try { if (name === 'completeSlot' && args.seen === undefined) args.seen = (await db.loadDay(args.date, args.routineId)).slots.find(s => s.id === args.slotId).seen; return { ok: true, ...(await db[name](args)) }; } catch (e) { return { code: e.code || e.kind || String(e) }; } }`, [name, args]);
 const day = (page, date = T, routineId = R.id) => inApp(page, `(db, [d, r]) => db.loadDay(d, r)`, [date, routineId]);
 const tick = (page, seconds) => page.clock.setFixedTime(new Date(new Date(`${T}T12:00:00`).getTime() + seconds * 1000)); // the clock is frozen otherwise
 const slotA = v => v.slots.find(s => s.id === A.id), logged = s => s.entries.filter(e => !e.deleted);
@@ -33,7 +34,7 @@ const tests = {
       && !('targetSets' in s.sessions[0].routineSnapshot.slots[0]) && a.alternatives[0].last.weight === 140 && after.progress.done === (A.required ? 1 : 0), { status: after.status, progress: after.progress }];
   },
   async 'rapid taps, from one tab and from two, save one entry and one session'({ page, open }) {
-    const b = await open(T), many = await inApp(page, `(db, a) => Promise.all([1, 2, 3, 4].map(() => db.completeSlot(a).then(r => r.entry.id, e => e.code)))`, tap(140));
+    const b = await open(T), many = await inApp(page, `(db, a) => Promise.all([1, 2, 3, 4].map(() => db.completeSlot(a).then(r => r.entry.id, e => e.code)))`, tap(140, { seen: null }));
     const two = await Promise.all([page, b].map(p => call(p, 'completeSlot', { ...at, slotId: B.id, exerciseId: B.exerciseIds[0], weight: 50 }))), s = await stores(page), e = logged(s);
     const honest = two.every(r => r.code === 'covered' || (r.ok && e.some(x => x.id === r.entry.id)));
     return [new Set(many).size === 1 && e.length === 2 && s.entries.length === 2 && s.sessions.length === 1 && s.drafts.length === 0 && honest && two.some(r => r.ok), { many: new Set(many).size, two: two.map(r => r.code || 'saved') }];
@@ -71,10 +72,20 @@ const tests = {
   },
   async 'PR9-L1: another tab types a newer weight, or cancels, before ✓ is saved: nothing is logged and the newer draft stays'({ page, open }) {
     const b = await open(T), out = [];
-    const typed = await between(page, tap(100), b, 'saveDraft', tap(120)); let s = await stores(page); out.push([typed[0].code, typed[1].ok, s.entries.length, s.sessions.length, s.drafts[0].slots[A.id].weight]);
-    const gone = await between(page, tap(100), b, 'dropDraft', { ...at, slotId: A.id }); s = await stores(page); out.push([gone[0].code, gone[1].ok, s.entries.length, s.sessions.length, s.drafts.length]);
-    const both = await between(page, tap(100), b, 'completeSlot', tap(120)); s = await stores(page); out.push([both[0].code, both[1].ok, s.entries.length, s.entries[0].weight, s.drafts.length]);
-    return [same(out, [['stale', true, 0, 0, 120], ['stale', true, 0, 0, 0], ['stale', true, 1, 120, 0]]), { out }];
+    const typed = await between(page, tap(100, { seen: null }), b, 'saveDraft', tap(120)); let s = await stores(page); out.push([typed[0].code, typed[1].ok, s.entries.length, s.sessions.length, s.drafts[0].slots[A.id].weight]);
+    const gone = await between(page, tap(100, { seen: s.drafts[0].slots[A.id] }), b, 'dropDraft', { ...at, slotId: A.id }); s = await stores(page); out.push([gone[0].code, gone[1].ok, s.entries.length, s.sessions.length, s.drafts.length]);
+    const both = await between(page, tap(100, { seen: null }), b, 'completeSlot', tap(120, { seen: null })); s = await stores(page); out.push([both[0].ok, both[1].code, s.entries.length, s.entries[0].weight, s.drafts.length]);
+    return [same(out, [['stale', true, 0, 0, 120], ['stale', true, 0, 0, 0], [true, 'stale', 1, 100, 0]]), { out }];
+  },
+  async 'PR9 round 2: ✓ on a screen that\'s behind doesn\'t replace the weight another tab typed'({ page, open }) {
+    const b = await open(T), shown = slotA(await day(page)).seen, typed = await call(b, 'saveDraft', tap(120)), before = await stores(page), r = await call(page, 'completeSlot', tap(100, { seen: shown })), quiet = same(before, await stores(page));
+    const now = slotA(await day(page)), ok = await call(page, 'completeSlot', tap(now.current.weight, { seen: now.seen })), s = await stores(page);
+    return [shown === null && r.code === 'stale' && quiet && same(now.seen, typed.seen) && ok.ok && s.entries.length === 1 && s.entries[0].weight === 120, { r }];
+  },
+  async 'PR9 round 2: entries whose session is gone are kept, never adopted; other workouts go on'({ page }) {
+    await call(page, 'completeSlot', tap(200)); await inApp(page, `async db => { const tx = (await db.openV2()).transaction('sessions', 'readwrite'); tx.objectStore('sessions').clear(); await new Promise(r => { tx.oncomplete = r; }); }`); const before = await stores(page);
+    const next = { ...at, slotId: B.id, exerciseId: B.exerciseIds[0], weight: 5, seen: null }, r = [await call(page, 'completeSlot', next), await call(page, 'completeSlot', { ...next, weight: 72.125 }), await call(page, 'saveDraft', next), await inApp(page, `(db, [d, r], { attempt }) => attempt(() => db.loadDay(d, r))`, [T, R.id])].map(x => x.code || x), quiet = same(before, await stores(page));
+    const other = await call(page, 'completeSlot', { ...tap(100), date: '2026-12-15' }), s = await stores(page); return [r.every(c => c === 'damaged') && quiet && before.entries.length === 1 && other.ok && s.sessions.length === 1 && s.entries.length === 2, { r }];
   },
   async 'PR9-L2: a second tab repeating an addition after it was saved adds nothing; an intentional identical one is saved'({ page, open }) {
     await call(page, 'completeSlot', tap(140)); const { add } = await call(page, 'startAdd', tap()), b = await open(T), seen = slotA(await day(b)).current, args = tap(140, { add });
@@ -104,7 +115,7 @@ const tests = {
     await call(page, 'completeSlot', tap(140)); await tamper(page, 'entries', `e => ({ ...e, slotId: crypto.randomUUID() })`); const before = await stores(page);
     const other = { ...at, slotId: B.id, exerciseId: B.exerciseIds[0], weight: 5 }, r = [await call(page, 'completeSlot', other), await call(page, 'finishSession', { ...at, finished: true })].map(x => x.code), kept = same(before, await stores(page));
     const o = { date: T, routineId: OTHER.id }, first = OTHER.slots[0]; await inApp(page, `async (db, d) => { const tx = (await db.openV2()).transaction('drafts', 'readwrite'); tx.objectStore('drafts').put(d); await new Promise(r => { tx.oncomplete = r; }); }`, { id: `${T}:${OTHER.id}`, ...o, slots: 'x', updatedAt: 1 });
-    const ok = await call(page, 'completeSlot', { ...o, slotId: first.id, exerciseId: first.exerciseIds[0], weight: 20 }), aside = await inApp(page, `(db, id) => db.get('quarantine', id)`, `drafts:${T}:${OTHER.id}`);
+    const ok = await call(page, 'completeSlot', { ...o, slotId: first.id, exerciseId: first.exerciseIds[0], weight: 20, seen: null }), aside = await inApp(page, `(db, id) => db.get('quarantine', id)`, `drafts:${T}:${OTHER.id}`);
     return [same(r, ['damaged', 'damaged']) && kept && ok.ok && aside.record.slots === 'x' && (await stores(page)).drafts.length === 0, { r }];
   },
   async 'a logged workout counts for the schedule; a backup with it restores on another device, memory included'({ page, open, at: clock }) {

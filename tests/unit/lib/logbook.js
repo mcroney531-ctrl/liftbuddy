@@ -37,13 +37,15 @@ export function sound(d) {
     seqstate: [{ id: SEQSTATE_ID, sequenceId: null, rev: 1, nextRev: 2, pointer: 0, consumedAhead: [], lastRolloverDate: D(1), missRecordedFor: null, pendingActivation: null, scheduleVersion: 1, ...base }] }, { drafts: d.drafts });
   assert.deepEqual(problems, []); return freeze(d);
 }
-export const run = (d, f, args, c) => { const r = S[f](freeze(d), args, ctx(c)); return { ...r, data: apply(d, r.changes) }; };
+/** ✓ on an up-to-date screen, unless the test says what was `seen`. */
+export const fresh = (d, args) => (args.seen !== undefined ? args : { ...args, seen: ((d.drafts.find(x => x.id === `${args.date}:${args.routineId}`) || {}).slots || {})[args.slotId] ?? null });
+export const run = (d, f, args, c) => { const r = S[f](freeze(d), f === 'prepareEntry' ? fresh(d, args) : args, ctx(c)); return { ...r, data: apply(d, r.changes) }; };
 export const go = (d, f, args, c) => run(d, f, args, c).data;
 const at = (n, routineId) => ({ date: D(n), routineId });
 /** Logs one exercise, all steps. `add: true` = a new addition; an id = that addition again. */
 export function done(d, n, routineId, slotId, exerciseId, weight, { add, sets, ...c } = {}) {
   if (add === true) { const r = run(d, 'startAdd', { ...at(n, routineId), slotId, exerciseId }, c); d = r.data; add = r.add; }
-  const args = { ...at(n, routineId), slotId, exerciseId, weight, sets, add }, p = S.prepareEntry(freeze(d), args, ctx(c)), prepared = apply(d, p.changes);
+  const args = { ...at(n, routineId), slotId, exerciseId, weight, sets, add }, p = S.prepareEntry(freeze(d), fresh(d, args), ctx(c)), prepared = apply(d, p.changes);
   return go(prepared, 'commitEntry', { ...args, entryId: p.entryId }, c);
 }
 export const entry = (d, slotId, exerciseId) => d.entries.filter(e => !e.deleted && e.slotId === slotId && (!exerciseId || e.exerciseId === exerciseId)).at(-1);
