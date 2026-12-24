@@ -72,6 +72,26 @@ function checkDataset(records, { requireAllStores = false, drafts = [] } = {}) {
       used.add(k);
     }
   }
+  const missed = new Set(); // one missed record per occurrence, ever (SCHEDULING_SPEC I6)
+  for (const d of list('dayrecords')) if (!d.deleted && d.source === 'sequence' && d.outcome === 'missed' && d.rev && Number.isInteger(d.occurrence)) {
+    const k = `${d.rev}:${d.occurrence}`;
+    if (missed.has(k)) p('dayrecords', d.id, `occurrence ${k} was already recorded as missed`);
+    missed.add(k);
+  }
+  // A carried miss stands for one real missed day, recorded under an earlier numbering of the same plan (§7.2).
+  // Without that it could hide a first miss, or show a day the workout was never missed on.
+  for (const s of list('seqstate')) {
+    const steps = s.sequenceId && plan.has(s.sequenceId) ? plan.get(s.sequenceId).steps : null, used = new Set();
+    for (const { n, date } of s.carriedMisses || []) {
+      const d = list('dayrecords').find(r => !r.deleted && r.date === date), bad = why => p('seqstate', s.id, `carried miss ${n} (${date}): ${why}`);
+      if (!d || d.source !== 'sequence' || d.outcome !== 'missed' || date > s.lastRolloverDate) bad('no missed workout is recorded on that day');
+      else if (!d.rev || d.rev >= s.rev || d.sequenceId !== s.sequenceId) bad('the day isn\'t from an earlier revision of the active plan');
+      else if (!steps || d.planned !== steps[n % steps.length]) bad('the day had a different workout');
+      if (used.has(date)) bad('the same day is carried twice');
+      if (missed.has(`${s.rev}:${n}`)) bad('this revision already records a miss for it');
+      used.add(date);
+    }
+  }
   const owner = new Map();
   for (const e of list('exercises')) for (const k of e.v1Keys) {
     if (owner.has(k)) p('exercises', e.id, `v1 key "${k}" belongs to two exercises`);

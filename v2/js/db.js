@@ -7,6 +7,8 @@ import { validateRecord } from './model/validate.js';
 import { RECORD_STORES, SCHEMA, validateDataset, validateMeta, expectedCounts, sessionIdProblems } from './model/dataset.js';
 import { upgradeToV3 } from './model/upgrade.js';
 import { uuidv4, isUuid } from './model/ids.js';
+import { act, rollover, rolloverDue, scheduleProblems, loggingProblems, ticket } from './model/schedule.js';
+import { addDays, toKey } from './model/dates.js';
 import { prepareV2Backup, validateV1Snapshot, validateBackupsStore, checkJournal, V1_SNAPSHOT_ID } from './migrate/backup-file.js';
 export { parseV1Backup, parseV2Backup } from './migrate/backup-file.js';
 export { RECORD_STORES };
@@ -251,6 +253,55 @@ export async function ensureDevice() {
   tx.objectStore('meta').put(fresh, 'device');
   await done;
   return fresh;
+}
+
+/* ---------------- the schedule (SCHEDULING_SPEC §5, §6.0) ---------------- */
+
+const SCHEDULE_STORES = ['routines', 'sequences', 'seqstate', 'overrides', 'dayrecords'];
+
+// Reads the schedule and the workouts logged since the last settled day, runs `work` on them, and writes what it
+// returns: all in one transaction, from what's stored now and today's date now. Chained from callbacks, so the
+// transaction never goes idle. Any refusal or error aborts it, and nothing is written.
+async function scheduleTx(write, work) {
+  const db = await openV2(), names = [...SCHEDULE_STORES, 'exercises', 'sessions', 'entries'];
+  const { tx, done } = write ? writeTx(db, names) : (t => ({ tx: t, done: txDone(t) }))(db.transaction(names));
+  let why = null, out;
+  const abort = e => { why ||= e; try { tx.abort(); } catch {} };
+  const step = f => (...a) => { try { f(...a); } catch (e) { abort(e); } };
+  const all = (reqs, next) => { const got = []; let left = reqs.length; if (!left) return next(got); reqs.forEach((r, i) => { r.onsuccess = step(() => { got[i] = r.result; if (--left === 0) next(got); }); }); };
+  const damaged = problems => { if (problems.length) throw new DbError('damaged', 'The saved schedule has a problem, so nothing was changed:\n' + problems.slice(0, 10).join('\n')); };
+  step(() => all(SCHEDULE_STORES.map(s => tx.objectStore(s).getAll()), lists => {
+    const data = Object.fromEntries(SCHEDULE_STORES.map((s, i) => [s, lists[i]])), at = new Date(), today = toKey(at), now = at.getTime();
+    damaged(scheduleProblems(data));
+    const first = addDays(data.seqstate[0].lastRolloverDate, 1);
+    all([tx.objectStore('sessions').index('by_date').getAll(IDBKeyRange.bound(first < today ? first : today, today)), tx.objectStore('exercises').getAll()], ([sessions, exercises]) => {
+      all(sessions.map(s => tx.objectStore('entries').index('by_session').getAll(s.id)), entries => {
+        Object.assign(data, { exercises, sessions, entries: entries.flat() });
+        damaged(loggingProblems(data)); // decides what a day becomes and when a plan starts, so it's checked first
+        const { changes, ...rest } = work(data, { today, now }) || {};
+        out = rest;
+        if (!write || !changes) return;
+        damaged(scheduleProblems(rest.data)); // the engine's own result, before any of it is written
+        for (const [s, list] of Object.entries(changes)) for (const r of list) tx.objectStore(s).put(r);
+      });
+    });
+  }))();
+  try { await done; } catch (e) { throw why || e; }
+  return out;
+}
+const shown = ({ data, ...r }) => r;
+
+/** What's planned now: { data, today, ticket, due }. `due` = rolloverNow() has something to settle first. */
+export const loadSchedule = () => scheduleTx(false, (data, { today }) => ({ data, today, ticket: ticket(data, today), due: rolloverDue(data, today) }));
+/** Settles past days and an activation that starts today. Safe to call at any time, from any tab. @returns true if it wrote. */
+export const rolloverNow = async () => !!(await scheduleTx(true, (data, c) => rollover(data, c))).data;
+/** What an action would do. Writes nothing. The `ticket` goes back to saveSchedule with the same arguments. */
+export const previewSchedule = async (name, args) => shown(await scheduleTx(false, (data, c) => { const { changes, ...r } = act(data, name, args, c); return { ...r, ticket: ticket(data, c.today) }; }));
+/** Saves an action, but only if the schedule and the date are still the ones `seen` came from; otherwise ScheduleError 'stale'. */
+export async function saveSchedule(name, args, seen) {
+  if (!seen) throw new TypeError('saveSchedule needs the ticket of the schedule that was shown');
+  const actionId = uuidv4();
+  return { ...shown(await scheduleTx(true, (data, c) => act(data, name, args, { ...c, actionId, expect: seen }))), actionId };
 }
 
 /* ---------------- v1: read-only ---------------- */

@@ -301,11 +301,11 @@ export async function migrateV1(kv, { today, now, decisions = {} }) {
   // The next 28 days must look exactly as v1 shows them.
   const cycleV1 = settings.cycleMode ? (parsed[K.cycles] || []).find(c => c.id === settings.defaultCycleId) : null;
   const assigned = new Map(); weeks.forEach(([, w]) => Object.entries(w).forEach(([d, v]) => assigned.set(d, v)));
-  const v2view = project({ fromDate: today, days: PROJECTION_DAYS, seqState: records.seqstate[0] || null, sequence: activeSeq, overridesByDate: new Map(records.overrides.map(o => [o.date, o.value])) });
+  const v2view = project(records, today, today, addDays(today, PROJECTION_DAYS - 1));
   const mismatches = v2view.filter(p => {
     const v1 = assigned.get(p.date) || (cycleV1 ? cycleV1.days[String(weekdayIndex(p.date) + 1)] : null);
     const expect = v1 === 'rest' ? 'rest' : (v1 && routineIdMap.get(v1)) || 'none';
-    return expect !== p.planned;
+    return expect !== p.value;
   });
   chk(`Next ${PROJECTION_DAYS} days match v1`, 0, mismatches.length);
 
