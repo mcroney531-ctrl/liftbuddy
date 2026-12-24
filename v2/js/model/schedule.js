@@ -1,7 +1,7 @@
 // The scheduling engine (SCHEDULING_SPEC). Pure and synchronous, so it runs inside one database transaction.
 //
 // `data` holds records in the stores' own shape:
-//   { seqstate: [state], sequences, overrides, dayrecords, routines, sessions, entries }
+//   { seqstate: [state], sequences, overrides, dayrecords, routines, exercises, sessions, entries }
 // Nothing here changes its input. Every write returns only the records to put, and refusals are thrown as
 // ScheduleError with a `code`, so a caller can't mistake one for a result.
 import { addDays, isDateKey } from './dates.js';
@@ -31,6 +31,10 @@ const pendingOf = data => { const s = stateOf(data), a = s && s.pendingActivatio
 
 // Occurrences of `rev` that live pins took the place of. A pin of another revision consumes nothing (§2).
 const consumedIn = (data, rev) => new Set(livePins(data).filter(o => o.consumes && o.consumes.rev === rev).map(o => o.consumes.n));
+// Occurrences of the current numbering with a recorded miss → the day it was missed (I6). The history says which;
+// an edit renumbers without touching history, so it carries the ones still ahead over in `carriedMisses`.
+const missesOf = (data, s) => new Map([...(s.carriedMisses || []).map(m => [m.n, m.date]),
+  ...(data.dayrecords || []).filter(r => live(r) && r.source === 'sequence' && r.outcome === 'missed' && r.rev === s.rev).map(r => [r.occurrence, r.date])]);
 const nextFree = (n, used) => { while (used.has(n)) n++; return n; };
 
 /* ---------------- projection (§3) ---------------- */
@@ -68,14 +72,13 @@ export function nextStep(data, today) {
   const occurrence = nextFree(at.pointer, consumedIn(data, at.rev)), row = mod(occurrence, plan.steps.length);
   let date = null, pins = livePins(data).length; // it's on the first unpinned date, unless another plan starts before then
   for (const d of walk(data, today)) { if (d.rev === at.rev && d.occurrence === occurrence) { date = d.date; break; } if (d.source !== 'manual' || pins-- <= 0) break; }
-  const missed = !due && s.missRecordedFor === occurrence
-    ? (data.dayrecords || []).filter(r => live(r) && r.source === 'sequence' && r.outcome === 'missed').map(r => r.date).sort().at(-1) || null : null;
-  return { sequenceId: plan.id, rev: at.rev, occurrence, row, of: plan.steps.length, value: plan.steps[row], date, missedOn: missed };
+  const missedOn = (!due && missesOf(data, s).get(occurrence)) || null;
+  return { sequenceId: plan.id, rev: at.rev, occurrence, row, of: plan.steps.length, value: plan.steps[row], date, missedOn };
 }
 
 /* ---------------- rollover (§5) ---------------- */
 
-const activate = (s, a) => ({ ...s, sequenceId: a.sequenceId, rev: a.rev, pointer: a.pointer, missRecordedFor: null, pendingActivation: null });
+const activate = (s, a) => ({ ...s, sequenceId: a.sequenceId, rev: a.rev, pointer: a.pointer, carriedMisses: [], pendingActivation: null });
 
 /** Whether past days, or an activation that starts today, still have to be settled. */
 export function rolloverDue(data, today) {
@@ -91,16 +94,24 @@ function logged(data, date, routineId) {
   return s.routineSnapshot.slots.every(x => !x.required || slots.has(x.id)) ? 'done' : 'partial';
 }
 
-/** Settles every day before `today`, then today's activation. @returns a result, or null when nothing is due. */
+/** Problems in the logged workouts that decide what a day becomes ([] = none): shape, ids and every reference. */
+export function loggingProblems({ routines, exercises, sessions = [], entries = [] }) {
+  return [...validateDataset({ routines, exercises, sessions, entries }).filter(p => /^(sessions|entries|records)\b/.test(p)),
+    ...sessions.filter(s => s && s.id !== uuidv5Sync(NS.session, `${s.date}:${s.routineId}`)).map(s => `sessions ${s.id}: id doesn't match its date and routine`)];
+}
+
+/** Settles every day before `today`, then today's activation. Refuses damaged logging data. @returns a result, or null when nothing is due. */
 export function rollover(data, { today, now }) {
   if (!rolloverDue(data, today)) return null;
+  const wrong = loggingProblems(data);
+  if (wrong.length) no('damaged', 'The logged workouts have a problem, so no day was settled:\n' + wrong.slice(0, 10).join('\n'));
   let s = stateOf(data);
   const a = pendingOf(data), pins = new Map(livePins(data).map(o => [o.date, o])), records = [];
   const old = new Map((data.dayrecords || []).map(r => [r.date, r]));
-  let plan = livePlan(data, s.sequenceId), used = consumedIn(data, s.rev);
+  let plan = livePlan(data, s.sequenceId), used = consumedIn(data, s.rev), misses = missesOf(data, s);
   const settle = date => {
     if (!s.pendingActivation || !a || date < a.effectiveDate) return;
-    s = activate(s, a); plan = livePlan(data, s.sequenceId); used = consumedIn(data, s.rev);
+    s = activate(s, a); plan = livePlan(data, s.sequenceId); used = consumedIn(data, s.rev); misses = new Map();
   };
   for (let date = addDays(s.lastRolloverDate, 1); date < today; date = addDays(date, 1)) {
     settle(date);
@@ -117,9 +128,9 @@ export function rollover(data, { today, now }) {
       if (step === 'rest') day('rest', 'rest', 'sequence', audit);
       else if (step === 'none') day('none', 'none', 'sequence', { ...audit, reason: 'open-step' });
       else if (outcome) day(step, outcome, 'sequence', audit);
-      else if (s.missRecordedFor !== n) day(step, 'missed', 'sequence', audit);
+      else if (!misses.has(n)) { day(step, 'missed', 'sequence', audit); misses.set(n, date); }
       else day('none', 'none', 'sequence', { ...audit, reason: 'repeat-miss' });
-      s = isWorkout(step) && !outcome ? { ...s, missRecordedFor: n } : { ...s, pointer: n + 1, missRecordedFor: null };
+      if (!isWorkout(step) || outcome) s = { ...s, pointer: n + 1 }; // a miss holds
     }
     s = { ...s, lastRolloverDate: date };
   }
@@ -131,26 +142,28 @@ export function rollover(data, { today, now }) {
 
 const byId = (list, changed) => { const m = new Map((list || []).map(r => [r.id, r])); for (const r of changed) m.set(r.id, r); return [...m.values()]; };
 
-// Every write goes through here: consumedAhead is derived again (§2) and scheduleVersion moves on. The version
+// Every write goes through here: consumedAhead and missRecordedFor are derived again (§2) and scheduleVersion moves on. The version
 // also moves for a plan that isn't in use, so a draft or activation prepared from its old steps can't be saved.
 function finish(data, { state = stateOf(data), overrides = [], dayrecords = [], sequences = [] }, { today, now }, info = {}) {
   const next = { ...data, overrides: byId(data.overrides, overrides), dayrecords: byId(data.dayrecords, dayrecords), sequences: byId(data.sequences, sequences) };
   const seqstate = { ...state, scheduleVersion: state.scheduleVersion + 1, updatedAt: now,
     consumedAhead: [...consumedIn(next, state.rev)].filter(n => n >= state.pointer).sort((x, y) => x - y) };
+  const pending = nextFree(state.pointer, consumedIn(next, state.rev));
+  seqstate.missRecordedFor = livePlan(next, state.sequenceId) && missesOf(next, state).has(pending) ? pending : null;
+  seqstate.carriedMisses = (state.carriedMisses || []).filter(m => m.n >= state.pointer);
   next.seqstate = [seqstate];
   return { changes: { seqstate: [seqstate], overrides, dayrecords, sequences }, data: next, ...info };
 }
 
-// What an action does to dates it doesn't name. Both sides just repeat once every pin, the plan boundary and every
-// used-up occurrence still ahead (misses can leave those far behind their pins) have passed. One full round after
-// that shows any difference; a single day wouldn't, because a repeated workout can match there by chance.
+// What an action does to dates it doesn't name, by full identity: value, source, revision and occurrence (two days of
+// Push aren't the same Push). The first day after every pin and the plan boundary is unpinned on both sides, so a
+// rotation that runs differently from there on differs on that day already. `changedDates` covers exactly that far:
+// enough to know whether anything changes, not a list of every later date that does.
 function effect(before, after, today, named) {
   const base = scheduleDay(before, today), a = [before, after].map(d => pendingOf(d)).filter(Boolean).map(x => x.effectiveDate);
-  const round = Math.max(1, ...[...before.sequences, ...after.sequences].map(p => p.steps.length));
-  const ahead = d => [stateOf(d), pendingOf(d)].filter(Boolean).map(at => Math.max(at.pointer, ...consumedIn(d, at.rev)) - at.pointer);
   const last = [...livePins(before), ...livePins(after)].map(o => o.date).concat(a, addDays(base, PREVIEW_DAYS - 1)).reduce(later);
-  const [x, y] = [before, after].map(d => project(d, today, base, addDays(last, round + Math.max(...ahead(before), ...ahead(after)))));
-  const changedDates = x.filter((d, i) => !named.includes(d.date) && (d.value !== y[i].value || d.source !== y[i].source)).map(d => d.date);
+  const [x, y] = [before, after].map(d => project(d, today, base, addDays(last, 1)));
+  const changedDates = x.filter((d, i) => !named.includes(d.date) && ['value', 'source', 'rev', 'occurrence'].some(f => d[f] !== y[i][f])).map(d => d.date);
   return { changedDates, before: x.slice(0, PREVIEW_DAYS), after: y.slice(0, PREVIEW_DAYS) };
 }
 
@@ -206,7 +219,7 @@ function renumber(data, at, len, index, newLen, startRow) {
     const k = Math.floor((n - anchor - mod(row - anchor, len)) / len);
     return pointer + mod(index.get(row) - pointer, newLen) + k * newLen;
   };
-  return { pointer, pending, to };
+  return { pointer, to };
 }
 
 /* ---------------- actions ---------------- */
@@ -262,7 +275,10 @@ const actions = {
     return { overrides: [{ ...o, deleted: true, updatedAt: c.now }], named: [date], otherDate: other ? other.date : null }; // the other date isn't changed
   },
   activate(data, { sequenceId, row, effectiveDate }, c) {
-    effectiveDate ??= defaultEffectiveDate(data, c.today);
+    if (effectiveDate == null) { // the default depends on what's logged today, which doesn't move scheduleVersion
+      effectiveDate = defaultEffectiveDate(data, c.today);
+      if (c.expect && c.expect.defaultStart !== effectiveDate) no('stale', 'Your schedule changed. Check it again.');
+    }
     const plan = livePlan(data, sequenceId), s = stateOf(data);
     if (!plan) no('no-such-plan', 'That plan doesn\'t exist.');
     if (!Number.isInteger(row) || row < 0 || row >= plan.steps.length) no('bad-row', 'Choose a step to start on.');
@@ -308,9 +324,9 @@ const actions = {
       return { ...r, rev };
     };
     if (active) {
-      const r = move(s), row = mod(r.pending, len);
-      const missed = s.missRecordedFor === r.pending && steps[index.get(row)] === plan.steps[row];
-      state = { ...state, rev: r.rev, pointer: r.pointer, missRecordedFor: missed ? r.pointer : null };
+      const r = move(s), stays = n => n >= s.pointer && index.has(mod(n, len)) && steps[index.get(mod(n, len))] === plan.steps[mod(n, len)];
+      state = { ...state, rev: r.rev, pointer: r.pointer, // a miss follows its workout, unless another one took the row's place
+        carriedMisses: [...missesOf(data, s)].filter(([n]) => stays(n)).map(([n, date]) => ({ n: r.to(n), date })).filter(m => m.n !== null) };
     }
     if (pending) { const r = move(s.pendingActivation); state = { ...state, pendingActivation: { ...s.pendingActivation, rev: r.rev, pointer: r.pointer } }; }
     return { state, overrides: [...pins.values()], sequences: [saved], preview: true };
@@ -331,7 +347,7 @@ const actions = {
 export const ACTIONS = Object.keys(actions);
 
 /** What a screen must hand back when it saves what it showed (§6.0). */
-export const ticket = (data, today) => ({ scheduleVersion: stateOf(data).scheduleVersion, today });
+export const ticket = (data, today) => ({ scheduleVersion: stateOf(data).scheduleVersion, today, defaultStart: defaultEffectiveDate(data, today) });
 
 /**
  * Computes one action from the records as they are now. The same call makes the preview and the save.

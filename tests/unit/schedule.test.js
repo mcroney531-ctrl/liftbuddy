@@ -267,12 +267,12 @@ test('S14: a later Undo or Revert that changes other days asks for a preview fir
 test('a change that only shows up well after the last pin still asks for a preview (generator seed 149)', () => {
   // The day right after the pin is Push either way; the difference comes a day later.
   let d = roll(go(make({ plans: [plan(PPRL, 'Push', 'Push', 'Pull')] }), MON, 'clear', { date: day(16) }), FRI), r = run(d, FRI, 'revert', { date: day(16) });
-  const at = (x, n) => project(x, FRI, day(n), day(n))[0].value; eq(at(d, 17), at(r.data, 17)); eq(r.needsPreview, true); eq(r.changedDates[0], day(18));
+  const at = (x, n) => project(x, FRI, day(n), day(n))[0].value; eq(at(d, 17), at(r.data, 17)); eq(r.needsPreview, true); eq(r.changedDates[0], day(17));
   // Nothing logged for 45 days, and three pins already used up the next three Pulls: the first difference is 36 days on.
   d = make({ plans: [plan(PPRL, ...Array(9).fill('Push'), 'Pull')] });
   for (const n of [9, 19, 29, 45]) d = go(d, MON, 'clear', { date: day(n) });
   d = roll(d, day(45)); r = run(d, day(45), 'revert', { date: day(45) });
-  eq(r.needsPreview, true); same(r.changedDates, [day(81), day(82)]);
+  eq(r.needsPreview, true); eq(r.changedDates[0], day(46));
 });
 test('re-pinning a day whose pin was reverted starts afresh', () => {
   let d = go(go(make(), MON, 'clear', { date: TUE }), MON, 'revert', { date: TUE }); const old = d.overrides[0];
@@ -315,10 +315,61 @@ test('S18: deleting and restoring a plan that isn\'t in use changes no date', ()
   const d = make(), x = go(d, MON, 'deletePlan', { sequenceId: UL }); eq(view(x, MON, 30), view(d, MON, 30)); refused(() => go(x, MON, 'activate', { sequenceId: UL, row: 0 }), 'no-such-plan');
   const r = go(x, MON, 'restorePlan', { sequenceId: UL }); same(r.sequences[1].steps, d.sequences[1].steps); eq(st(r).sequenceId, PPRL); refused(() => go(r, MON, 'restorePlan', { sequenceId: UL }), 'no-such-plan');
 });
-test('a miss is recorded again only if another step was missed in between (§5.2 keeps one number)', () => {
+
+/* ---------------- PR #8 review ---------------- */
+
+// Mon: Push missed. Then Pull is missed on Tuesday while Push sits under Wednesday's Clear, which is then reverted.
+function twiceDue() {
   let d = roll(make(), TUE); d = go(d, TUE, 'shift', { date: TUE }); d = go(d, TUE, 'clear', { date: WED }); d = go(d, TUE, 'revert', { date: TUE });
-  eq(view(d, TUE, 2), 'Pull·1 none*'); d = go(roll(d, WED), WED, 'revert', { date: WED });
-  eq(past(roll(d, THU), MON, 3), 'Push:missed Pull:missed Push:missed');
+  eq(view(d, TUE, 2), 'Pull·1 none*'); return go(roll(d, WED), WED, 'revert', { date: WED });
+}
+const ROWS = PLAN4 => PLAN4.map(from => ({ from, step: [R.Push, R.Pull, 'rest', R.Legs][from] }));
+test('PR8-S1: an occurrence is recorded as missed once, whatever is missed in between (I6)', () => {
+  const d = twiceDue(); eq(view(d, WED, 2), 'Push·0 Pull·1');
+  eq(nextStep(d, WED).missedOn, MON); eq(st(d).missRecordedFor, 0); // its own miss, not Tuesday's
+  const t = roll(d, THU); eq(past(t, MON, 3), 'Push:missed Pull:missed none:none'); eq(rec(t, WED).reason, 'repeat-miss');
+  const u = roll(log(t, THU, 'Push'), FRI); eq(nextStep(u, FRI).missedOn, TUE); eq(past(roll(u, SAT), FRI, 1), 'none:none'); // Pull's own miss still counts
+});
+test('PR8-S1: a recorded miss follows its workout through one edit after another', () => {
+  let d = go(twiceDue(), WED, 'editPlan', { sequenceId: PPRL, rows: ROWS([3, 1, 0, 2]) });
+  eq(view(d, WED, 4), 'Push·2 rest·3 Legs·4 Pull·5'); same(st(d).carriedMisses, [{ n: 2, date: MON }, { n: 5, date: TUE }]);
+  const steps = d.sequences[0].steps; d = go(d, WED, 'editPlan', { sequenceId: PPRL, rows: [2, 3, 1, 0].map(from => ({ from, step: steps[from] })) });
+  eq(view(d, WED, 4), 'Push·0 rest·1 Pull·2 Legs·3'); eq(nextStep(d, WED).missedOn, MON);
+  d = roll(d, THU); eq(past(d, WED, 1), 'none:none'); d = roll(log(d, THU, 'Push'), SAT); eq(nextStep(d, SAT).missedOn, TUE); eq(past(roll(d, SUN), SAT, 1), 'none:none');
+  // another workout in that row, or a new activation, is a new occurrence and can be missed
+  const other = go(twiceDue(), WED, 'editPlan', { sequenceId: PPRL, rows: [{ from: 0, step: R.Upper }, ...ROWS([1, 2, 3])] }); eq(nextStep(other, WED).missedOn, null); eq(past(roll(other, THU), WED, 1), 'Upper:missed');
+  const again = go(twiceDue(), WED, 'activate', { sequenceId: PPRL, row: 0, effectiveDate: WED }); eq(nextStep(again, WED).missedOn, null); eq(past(roll(again, THU), WED, 1), 'Push:missed');
+});
+test('PR8-S1: two missed records for one occurrence make a dataset invalid', () => {
+  const d = roll(make(), TUE); assert.deepEqual(scheduleProblems(d), []);
+  d.dayrecords.push({ ...d.dayrecords[0], id: R.Push, date: TUE }); assert.ok(scheduleProblems(d).some(p => /already recorded as missed/.test(p)));
+});
+test('PR8-S2: logging a workout between the preview and the save makes a default start stale', () => {
+  const d = make(), args = { sequenceId: UL, row: 0 }, seen = ticket(d, MON), save = (x, a) => act(x, 'activate', a, ctx(MON, { expect: seen })).data;
+  eq(st(save(d, args)).sequenceId, UL); // nothing changed: starts today, as shown
+  const l = log(d, MON, 'Push', 1); refused(() => save(l, args), 'stale');
+  eq(st(save(l, { ...args, effectiveDate: MON })).sequenceId, UL); // a day the owner chose is kept
+  const gone = { ...l, entries: l.entries.map(e => ({ ...e, deleted: true })) }; refused(() => act(gone, 'activate', args, ctx(MON, { expect: ticket(l, MON) })), 'stale');
+  refused(() => act(d, 'activate', args, ctx(MON, { expect: { scheduleVersion: seen.scheduleVersion, today: MON } })), 'stale');
+});
+test('PR8-S3: a change of occurrence behind the same workout name still asks for a preview', () => {
+  let d = make({ plans: [plan(PPRL, 'Push')] }); d = go(go(d, MON, 'clear', { date: MON }), MON, 'clear', { date: WED });
+  d = roll(d, WED); const r = run(d, WED, 'revert', { date: WED });
+  eq(r.before[1].value, r.after[1].value); same([r.before[1].occurrence, r.after[1].occurrence], [1, 2]);
+  eq(r.needsPreview, true); eq(r.changedDates[0], THU);
+});
+test('PR8-S4: damaged logging data settles nothing', () => {
+  const good = freeze(log(make(), MON, 'Push', 1)); eq(past(roll(good, TUE), MON, 1), 'Push:partial');
+  const cases = {
+    'a slot the session doesn\'t have': d => { d.entries[0].slotId = d.routines[1].slots[0].id; },
+    'an entry of a missing session': d => { d.entries[0].sessionId = R.Push; },
+    'an entry of a missing exercise': d => { d.entries[0].exerciseId = R.Push; },
+    'two sessions for one routine and day': d => { d.sessions.push({ ...d.sessions[0], id: R.Push }); },
+    'a session under the wrong id': d => { d.sessions[0].id = d.entries[0].sessionId = R.Push; },
+    'a session of a missing routine': d => { d.sessions[0].routineId = PLAN(9); },
+    'a malformed entry': d => { d.entries[0].completedAt = 'x'; },
+  };
+  for (const [name, f] of Object.entries(cases)) { const d = structuredClone(good); f(d); freeze(d); assert.throws(() => rollover(d, ctx(TUE)), { code: 'damaged' }, name); }
 });
 test('uuidv5Sync gives the same ids as the browser\'s hash', async () => {
   for (const s of ['', 'day:2027-01-04', 'é✓', ...[39, 40, 47, 48, 103, 104, 200].map(n => 'x'.repeat(n))]) eq(uuidv5Sync(NS.migrate, s), await uuidv5(NS.migrate, s));

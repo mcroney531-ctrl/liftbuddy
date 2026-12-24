@@ -72,6 +72,12 @@ function checkDataset(records, { requireAllStores = false, drafts = [] } = {}) {
       used.add(k);
     }
   }
+  const missed = new Set(); // one missed record per occurrence, ever (SCHEDULING_SPEC I6)
+  for (const d of list('dayrecords')) if (!d.deleted && d.source === 'sequence' && d.outcome === 'missed' && d.rev && Number.isInteger(d.occurrence)) {
+    const k = `${d.rev}:${d.occurrence}`;
+    if (missed.has(k)) p('dayrecords', d.id, `occurrence ${k} was already recorded as missed`);
+    missed.add(k);
+  }
   const owner = new Map();
   for (const e of list('exercises')) for (const k of e.v1Keys) {
     if (owner.has(k)) p('exercises', e.id, `v1 key "${k}" belongs to two exercises`);

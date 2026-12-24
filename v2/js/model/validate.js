@@ -52,6 +52,7 @@ export const validators = {
     [r => isDateKey(r.lastRolloverDate), 'bad lastRolloverDate'],
     [r => int(r.rev, 1) && int(r.nextRev, 1) && r.rev < r.nextRev, 'bad revision'],
     [r => r.missRecordedFor === null || int(r.missRecordedFor), 'bad missRecordedFor'],
+    [r => opt(r.carriedMisses, l => Array.isArray(l) && l.every(m => obj(m) && int(m.n) && isDateKey(m.date)) && uniq(l.map(m => m.n))), 'bad carriedMisses'],
     [r => int(r.scheduleVersion, 1), 'bad scheduleVersion'],
     [r => r.pendingActivation === null || (obj(r.pendingActivation) && isUuid(r.pendingActivation.sequenceId) && int(r.pendingActivation.pointer)
       && int(r.pendingActivation.rev, 1) && r.pendingActivation.rev < r.nextRev && r.pendingActivation.rev !== r.rev

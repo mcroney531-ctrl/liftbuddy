@@ -25,6 +25,13 @@ const inApp = (page, f, arg) => page.evaluate(`(async arg => { const at = p => i
 const stores = page => inApp(page, `async db => (await db.exportV2()).stores`);
 const week = (page, from, to) => inApp(page, `async (db, [from, to], { sched }) => { const { data, today } = await db.loadSchedule(); return sched.project(data, today, from, to); }`, [from, to]);
 const save = (page, name, args) => inApp(page, `async (db, [name, args]) => { const p = await db.previewSchedule(name, args); const s = await db.saveSchedule(name, args, p.ticket); return { p, s }; }`, [name, args]);
+// Stores a workout as the logging slice will, one completed entry; `damage` makes it inconsistent. Written directly: there's no logging code yet.
+const logWorkout = (page, date, damage) => inApp(page, `async (db, [date, damage]) => {
+  const { sessionId } = await import(new URL('js/model/ids.js', location.href).href), { data } = await db.loadSchedule(), r = data.routines.find(x => x.v1Id === 'chest'), base = { updatedAt: 1, deleted: false };
+  const sid = damage === 'wrong id' ? crypto.randomUUID() : await sessionId(date, r.id), tx = (await db.openV2()).transaction(['sessions', 'entries'], 'readwrite');
+  tx.objectStore('sessions').put({ id: sid, date, routineId: r.id, routineSnapshot: { name: r.name, colorId: r.colorId, slots: r.slots }, ...base });
+  tx.objectStore('entries').put({ id: crypto.randomUUID(), sessionId: sid, slotId: damage === 'slot' ? crypto.randomUUID() : r.slots[0].id, exerciseId: r.slots[0].exerciseIds[0], exerciseName: 'x', completedAt: 1, ...base });
+  await new Promise(r => { tx.oncomplete = r; }); }`, [date, damage]);
 const noon = d => new Date(`${d}T12:00:00`);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -77,6 +84,24 @@ const tests = {
     await inApp(page, `db => db.rolloverNow()`); const rolled = await attempt({ ...fresh, today: '2026-12-17' });
     return [other === 'stale' && midnight === 'stale' && rolled === 'stale' && quiet, { other, midnight, rolled }];
   },
+  async 'PR8-S2: a workout logged in another tab after an activation preview makes the save stale'({ page, open }) {
+    const id = (await stores(page)).sequences[0].id, args = { sequenceId: id, row: 0 };
+    const p = await inApp(page, `(db, args) => db.previewSchedule('activate', args)`, args);
+    const b = await open('2026-12-16'); await logWorkout(b, '2026-12-16'); const before = await stores(page);
+    const r = await inApp(page, `(db, [args, t], { attempt }) => attempt(() => db.saveSchedule('activate', args, t))`, [args, p.ticket]), quiet = same(before, await stores(page));
+    const next = await save(page, 'activate', args), s = (await stores(page)).seqstate[0]; // the rebuilt preview says tomorrow, and that's what is saved
+    return [p.ticket.defaultStart === '2026-12-16' && r === 'stale' && quiet && next.p.ticket.defaultStart === '2026-12-17' && s.pendingActivation.effectiveDate === '2026-12-17', { r, before: p.ticket, after: next.p.ticket }];
+  },
+  async 'PR8-S4: an entry in a slot its session doesn\'t have, or a session under the wrong id, stops the rollover; nothing changes'({ page, open, at }) {
+    const out = {};
+    for (const kind of ['slot', 'wrong id', 'none']) {
+      const p = kind === 'slot' ? page : await open('2026-12-16', true); await at(p, '2026-12-18');
+      await logWorkout(p, '2026-12-18', kind); await at(p, '2026-12-19'); const before = await stores(p);
+      const r = await inApp(p, `(db, _, { attempt }) => attempt(() => db.rolloverNow())`), after = await stores(p);
+      out[kind] = [r, same(before, after), after.seqstate[0].pointer - before.seqstate[0].pointer, after.dayrecords.length - before.dayrecords.length, same([before.sessions, before.entries, before.drafts], [after.sessions, after.entries, after.drafts])];
+    }
+    return [same(out.slot, ['damaged', true, 0, 0, true]) && same(out['wrong id'], ['damaged', true, 0, 0, true]) && out.none[0] === 'saved' && out.none[3] === 3 && out.none[4], out];
+  },
   async 'a double tap saves once'({ page }) {
     const r = await inApp(page, `async (db, _, { attempt }) => { const args = { date: '2026-12-22' }, t = (await db.previewSchedule('clear', args)).ticket; return Promise.all([1, 2].map(() => attempt(() => db.saveSchedule('clear', args, t)))); }`);
     return [same(r, ['saved', 'stale']), { r }];
@@ -112,18 +137,20 @@ const tests = {
   console.log(`Browser: ${target.label}`);
   const browser = await target.launch(), results = [];
   const run = async ([name, f]) => {
-    const s = await site(), ctx = await browser.newContext(target.contextOptions({ serviceWorkers: 'block' })), errors = [];
-    ctx.on('page', p => p.on('pageerror', e => errors.push(e.message)));
+    const s = await site(), ctxs = [], errors = [];
+    const context = async () => { const c = await browser.newContext(target.contextOptions({ serviceWorkers: 'block' })); ctxs.push(c); c.on('page', p => p.on('pageerror', e => errors.push(e.message))); return c; };
+    const ctx = await context();
     const at = (page, date) => page.clock.setFixedTime(noon(date));
-    const open = async date => { const page = await ctx.newPage(); await at(page, date); await page.goto(s.url, NAV); await ready(page); return page; };
+    const enter = async (c, date) => { const page = await c.newPage(); await at(page, date); await page.goto(s.url, NAV); await ready(page); return page; };
+    const restored = async (c, date) => { const page = await enter(c, date); await inApp(page, `(db, b) => db.importV2(b)`, BACKUP); await page.reload(NAV); await ready(page); return page; };
+    const open = async (date, fresh) => (fresh ? restored(await context(), date) : enter(ctx, date)); // fresh = its own storage
     let pass = false, detail;
     try {
-      const page = await open('2026-12-16');
-      await inApp(page, `(db, b) => db.importV2(b)`, BACKUP); await page.reload(NAV); await ready(page);
+      const page = await restored(ctx, '2026-12-16');
       [pass, detail] = await f({ page, open, at }); if (errors.length) { pass = false; detail = { ...detail, errors }; }
     } catch (e) { detail = String(e.message || e).slice(0, 600); }
     results.push(!!pass); console.log((pass ? 'PASS ' : 'FAIL ') + name + ' :: ' + JSON.stringify(detail));
-    await ctx.close().catch(() => {}); await s.stop();
+    for (const c of ctxs) await c.close().catch(() => {}); await s.stop();
   };
   const queue = Object.entries(tests).filter(([n]) => !process.env.LB_ONLY || n.includes(process.env.LB_ONLY));
   await Promise.all(Array.from({ length: 3 }, async () => { while (queue.length) await run(queue.shift()); })); // independent: own server, own storage

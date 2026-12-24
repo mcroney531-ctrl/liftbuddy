@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { act, rollover, project, scheduleProblems, ticket } from '../../../v2/js/model/schedule.js';
 import { addDays } from '../../../v2/js/model/dates.js';
-import { SEQSTATE_ID } from '../../../v2/js/model/ids.js';
+import { SEQSTATE_ID, uuidv5Sync, NS } from '../../../v2/js/model/ids.js';
 
 export const id = (kind, n) => `${kind}0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 export const MON = '2027-01-04', day = n => addDays(MON, n);
@@ -19,6 +19,7 @@ export function make({ plans = [plan(PPRL, 'Push', 'Pull', 'rest', 'Legs'), plan
   return {
     routines: NAMES.map((name, i) => ({ id: R[name], name, colorId: 'red', order: i, archived: false, ...base,
       slots: [1, 2, 3].map(k => ({ id: id('c', i * 10 + k), num: '1', label: 's', note: '', required: k < 3, exerciseIds: [id('d', 1)] })) })),
+    exercises: [{ id: id('d', 1), name: 'x', archived: false, v1Keys: [], ...base }],
     sequences: plans, overrides: [], dayrecords: [], sessions: [], entries: [],
     seqstate: [{ id: SEQSTATE_ID, sequenceId: active, rev: 1, nextRev: 2, pointer, consumedAhead: [], lastRolloverDate: addDays(today, -1), missRecordedFor: null, pendingActivation: null, scheduleVersion: 1, ...base }],
   };
@@ -37,7 +38,7 @@ export const roll = (d, today) => { const r = rollover(d, ctx(today)); return r 
 
 // Logs `slots` of the routine's slots (all three by default).
 export function log(d, date, routine, slots = 3, { deleted = false } = {}) {
-  const r = d.routines.find(x => x.id === R[routine]), sid = newId();
+  const r = d.routines.find(x => x.id === R[routine]), sid = uuidv5Sync(NS.session, `${date}:${R[routine]}`);
   return { ...d, sessions: [...d.sessions, { id: sid, date, routineId: r.id, routineSnapshot: { name: r.name, colorId: 'red', slots: r.slots }, ...base }],
     entries: [...d.entries, ...r.slots.slice(0, slots).map(s => ({ id: newId(), sessionId: sid, slotId: s.id, exerciseId: id('d', 1), exerciseName: 'x', completedAt: 5, ...base, deleted }))] };
 }

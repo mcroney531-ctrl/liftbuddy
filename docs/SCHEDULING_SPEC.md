@@ -35,7 +35,8 @@ SeqState  { id,                                     // exactly one record, even 
             sequenceId: uuid | null,                // null = no active plan (new: nullable)
             rev, nextRev,                           // new: current revision; next one to issue
             pointer, consumedAhead: number[], lastRolloverDate,
-            missRecordedFor: number | null,         // new: occurrence of `rev` with a recorded miss
+            missRecordedFor: number | null,         // new: the pending occurrence, if its miss is recorded (derived)
+            carriedMisses?: [{ n, date }],          // new: misses recorded under an earlier revision, renumbered (§7.2)
             pendingActivation: { sequenceId, rev, pointer, effectiveDate } | null,   // new
             scheduleVersion,                        // new: +1 on every write that can change the schedule
             ... }
@@ -55,7 +56,7 @@ DayRecord { id, date, planned, source: 'sequence' | 'manual' | 'none',   // 'non
 
 - A date has at most one live pin (`Override.id = uuidv5('override:' + date)`). Re-pinning updates that record. Pinning a date whose record is deleted starts afresh: nothing carries over from the deleted pin.
 - **Live consumption is derived.** For a revision *r* with pointer *p*, it's `{ consumes.n | pin is live, consumes.rev = r, consumes.n ≥ p }`. **A pin from another revision consumes nothing**, so a spent occurrence can't come back when a later edit restarts numbering.
-- **History and scheduling are separate.** `pinnedOver` and the DayRecord audit fields say what happened under which revision. No rule reads them.
+- **History and scheduling are separate.** `pinnedOver` and the DayRecord audit fields say what happened under which revision. No rule reads them, with one exception: **which occurrences already have a recorded miss** comes from the `missed` DayRecords of the current revision, plus `carriedMisses` (I6).
 - `SeqState.consumedAhead` stays for compatibility. It's rewritten with the derived set for the current revision in every schedule write. If they differ at boot, the pins win.
 
 ## 3. Projection
@@ -128,7 +129,7 @@ It runs at boot, when the app becomes visible, and at local midnight while open.
 2. for each date *d* from `lastRolloverDate + 1` through yesterday: **applies a pending activation if `d ≥ effectiveDate`**, then evaluates *d* (§5.2), writes its DayRecord and moves `lastRolloverDate`;
 3. **settles today:** applies a pending activation if `today ≥ effectiveDate`. This runs even when there were no days to process.
 
-**Applying an activation** copies `sequenceId`, `rev` and `pointer` into `SeqState`, sets `missRecordedFor` to null and clears `pendingActivation`. No pin is rewritten: pins from the old revision consume nothing under the new one.
+**Applying an activation** copies `sequenceId`, `rev` and `pointer` into `SeqState`, starts with no recorded misses and clears `pendingActivation`. No pin is rewritten: pins from the old revision consume nothing under the new one.
 
 - **Step 3 fixes the late activation.** With E = Wednesday, a Wednesday boot processes Tuesday under the old plan, then activates. Even if step 3 hasn't run yet, §3.1 already projects Wednesday from the new plan, so what's shown and logged is right either way.
 - **Two tabs or a repeated trigger:** the second transaction finds nothing left to do. A failed transaction changes nothing and is retried. `DayRecord.id = uuidv5('day:' + date)`.
@@ -147,8 +148,8 @@ It runs at boot, when the app becomes visible, and at local midnight while open.
 | rotation, **open step** at *n* | anything | none / `none`, reason `open-step` | pointer = *n* + 1 |
 | rotation, routine R at *n* | S(R), all required slots covered | R / `done` | pointer = *n* + 1; miss cleared |
 | rotation, routine R at *n* | S(R), not all covered | R / `partial` | pointer = *n* + 1; miss cleared (**O1b**) |
-| rotation, routine R at *n* | no S(R), `missRecordedFor` ≠ *n* | R / `missed` | pointer stays; `missRecordedFor` = *n* (**O1**) |
-| rotation, routine R at *n* | no S(R), `missRecordedFor` = *n* | none / `none`, reason `repeat-miss` | pointer stays (**O1a**) |
+| rotation, routine R at *n* | no S(R), no miss recorded for *n* | R / `missed` | pointer stays (**O1**) |
+| rotation, routine R at *n* | no S(R), a miss already recorded for *n*, on any earlier day | none / `none`, reason `repeat-miss` | pointer stays (**O1a**) |
 | pinned routine R | S(R) | R / `done` or `partial` | none |
 | pinned routine R | no S(R) | R / `missed` | none (**Q-C**) |
 | pinned `rest` | anything | rest / `rest` | none |
@@ -156,6 +157,7 @@ It runs at boot, when the app becomes visible, and at local midnight while open.
 | no active plan, unpinned | anything | none / `none`, source `none` | none |
 
 - **Open steps pass with the day, like Rest.** There's nothing to log, so holding would stall the rotation forever. That matches v1.
+- **The logged workouts are checked first.** A session or entry with a bad shape or id, an unresolved reference (an entry in a slot its session doesn't have, for example), or a second session for the same routine and date stops the rollover, and nothing is written.
 - **Outcome is a snapshot.** Week and History show a session's current status from its entries, so a later correction shows there. The pointer isn't revisited.
 - A session for a different routine than planned stays in History and doesn't count for R.
 
@@ -168,6 +170,8 @@ Every action is one `readwrite` transaction.
 - **Stale previews can't commit.** Opening a confirmation or preview records `{ scheduleVersion, today }`. The commit transaction re-reads both. If either changed (another tab, a rollover, midnight), it aborts, writes nothing, and the preview is rebuilt with "Your schedule changed. Check it again." It never applies the old result to the new state.
 - Actions are computed inside the transaction from the records read there, never from the screen's copy.
 - Only dates ≥ the schedule day can be changed.
+- **"Changes" means the full identity:** value, source, revision and occurrence. Two days of Push aren't the same Push. `changedDates` covers the days through the first one after every pin and plan boundary. That's enough to know whether anything changes, but it isn't a list of every later date that does.
+- **A start date the owner didn't choose is bound to the preview.** The default (§7.1) depends on today's log, which doesn't move `scheduleVersion`. If it differs at save, the save is stale.
 - An action that changes any unnamed date shows a preview of the next 14 days first (Shift, some Undos and Reverts, plan changes).
 
 ### 6.1 Assign / Replace (Q-A)
@@ -231,7 +235,7 @@ On Save, for the plan state being edited (pointer *p*, revision *r*, pending occ
    - otherwise it's the *k*-th use of its row counted from *A*, and it maps to the *k*-th use of that row counted from the new pointer.
 
    Pins with an older revision, or an occurrence before *p*, are **not touched**. They're spent.
-5. **`missRecordedFor`** maps to the new pointer if *A* = *P* and that row's step is unchanged. Otherwise it's null.
+5. **Recorded misses** follow their workout. Each missed occurrence at or after *p* is renumbered as in step 4 and kept in `carriedMisses`, unless its row was removed or now holds a different step: that's a new occurrence, which can be missed. DayRecords aren't touched.
 6. The plan, `SeqState` and the remapped pins are written in one transaction.
 
 **Which states are remapped.** Editing the active plan remaps the current state. Editing the plan of a pending activation remaps that state's start row and pins, and `effectiveDate` stays. If it's the same plan in both, both are remapped, each with its own new revision. Editing any other plan only saves its steps. Renaming never issues a revision.
@@ -384,14 +388,22 @@ GPT recommended these in the PR #6 review, and the owner relayed them on 2026-12
 
 ## 14. Settled while building the engine (slice 3.2)
 
-None of these changes a rule above. Each is where the text left room, or where the generator found a case it didn't describe.
+Where the text above left room. GPT accepted these in the PR #8 review.
 
 | Point | What the engine does |
 |---|---|
-| **A second record for one missed occurrence** (I6, §5.2) | `missRecordedFor` holds one number, so §5.2 records a miss again if *another* occurrence was missed in between. It needs a clear set past the pending workout and then reverted. Both days really had that workout planned and missed, and the pointer is unaffected. I6 is tested as §5.2 defines it: never the same miss twice in a row. |
-| **Changes outside the 14-day preview** (§6.0, §6.7) | "Would any other date change?" is answered for every date, not only the next 14. The result lists the changed dates, so a screen can say when the first one falls after the preview ends. |
+| **Changes outside the 14-day preview** (§6.0, §6.7) | Changes after the preview's last day also ask for a preview, so a screen can say when the first one falls later. |
 | **Actions before the day is settled** | If a rollover or an activation is due, every action is refused as stale. The app settles first, then rebuilds the screen. |
 | **`scheduleVersion`** | It moves on every write by the engine, including to a plan that isn't in use. Otherwise an activation prepared from that plan's old steps could still be saved. |
 | **Removing every step of a plan that's both active and waiting to start** (§7.2) | One answer to "which step comes next?" is used for both. |
 | **`pinnedOver` on a Shift** | Records the occurrence that was projected there, although the pin consumes nothing. |
 | **Damaged schedule records** | Reads and writes are refused and nothing is written over them. The result of every action is checked by the same rules before it's saved. |
+
+**PR #8 review findings**
+
+| Finding | Resolution |
+|---|---|
+| **S1** An occurrence could be recorded as missed twice | One record per occurrence across all of history and through edits (§2, §5.2, §7.2); the dataset check refuses a second one; `missedOn` names that occurrence's own day |
+| **S2** A default start changed between preview and save | Bound to the preview (§6.0) |
+| **S3** A changed occurrence behind the same workout name | Changes compare the full identity (§6.0) |
+| **S4** Damaged logging data moved the rotation | Checked before any day is settled (§5.2) |

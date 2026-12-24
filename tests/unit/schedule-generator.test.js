@@ -3,7 +3,7 @@
 // reading of §3.1 that shares no code with the engine. Replay one with LB_SEED=<n>.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { act, project, rollover, rolloverDue, canUndo, ticket, scheduleDay } from '../../v2/js/model/schedule.js';
+import { act, project, rollover, nextStep, canUndo, ticket, scheduleDay } from '../../v2/js/model/schedule.js';
 import { addDays } from '../../v2/js/model/dates.js';
 import { make, plan, PLAN, R, MON, st, sound, roll, log, ctx } from './lib/sched.js';
 
@@ -24,6 +24,46 @@ function oracle(d, today) {
     return pinned[date] ? { date, value: pinned[date].value, source: 'manual', kind: pinned[date].kind } : { date, ...(q ? q.shift() : { value: 'none', source: 'none' }) };
   });
 }
+// §5.2 read a second time: what each day must become and where the rotation must stand after it, worked out from the
+// records before the rollover. `ledger` is the test's own list of every miss: 'rev:n' → day. It survives edits (below).
+function settled(d, to, ledger) {
+  const s = st(d), pend = s.pendingActivation, days = [], pinned = Object.fromEntries(d.overrides.filter(o => !o.deleted).map(o => [o.date, o]));
+  let at = { plan: s.sequenceId, rev: s.rev, n: s.pointer }, waiting = !!pend;
+  const start = date => { if (waiting && date >= pend.effectiveDate) { at = { plan: pend.sequenceId, rev: pend.rev, n: pend.pointer }; waiting = false; } };
+  const status = (date, id) => { // no entry left → not done; every required slot → done; otherwise partial
+    const x = d.sessions.find(y => y.date === date && y.routineId === id), have = x ? d.entries.filter(e => e.sessionId === x.id && !e.deleted).map(e => e.slotId) : [];
+    const need = d.routines.find(y => y.id === id).slots.filter(y => y.required).map(y => y.id);
+    return !have.length ? 'missed' : need.filter(y => have.includes(y)).length === need.length ? 'done' : 'partial';
+  };
+  for (let date = addDays(s.lastRolloverDate, 1); date < to; date = addDays(date, 1)) {
+    start(date); const o = pinned[date], steps = at.plan && d.sequences.find(p => p.id === at.plan).steps;
+    if (o) { days.push([date, o.value, 'manual', o.value === 'rest' ? 'rest' : o.value === 'none' ? (o.kind === 'skip' ? 'skipped' : 'none') : status(date, o.value)]); continue; }
+    if (!steps) { days.push([date, 'none', 'none', 'none']); continue; }
+    let n = at.n; while (d.overrides.some(x => !x.deleted && x.consumes && x.consumes.rev === at.rev && x.consumes.n === n)) n++;
+    const v = steps[n % steps.length], key = `${at.rev}:${n}`, how = v === 'rest' || v === 'none' ? null : status(date, v);
+    if (how === 'missed') { const first = !ledger.has(key); if (first) ledger.set(key, date); days.push(first ? [date, v, 'sequence', 'missed', key] : [date, 'none', 'sequence', 'none', key, 'repeat-miss']); continue; }
+    days.push(how ? [date, v, 'sequence', how, key] : v === 'rest' ? [date, v, 'sequence', 'rest', key] : [date, v, 'sequence', 'none', key, 'open-step']); at.n = n + 1;
+  }
+  start(to); return { days, at, waiting };
+}
+const row = r => [r.date, r.planned, r.source, r.outcome, ...(r.source === 'sequence' ? [`${r.rev}:${r.occurrence}`] : []), ...(r.reason ? [r.reason] : [])];
+// After an edit, the ledger moves with the workouts: the k-th use of a row from the next step stays the k-th use.
+function moveLedger(ledger, before, after, { rows }, old) {
+  const was = st(before), now = st(after), len = old.steps.length; if (was.sequenceId !== old.id || was.rev === now.rev) return;
+  const taken = new Set(before.overrides.filter(o => !o.deleted && o.consumes && o.consumes.rev === was.rev).map(o => o.consumes.n));
+  let anchor = was.pointer; for (let k = 0; k < 400 && (taken.has(anchor) || !rows.some(r => r.from === anchor % len)); k++) anchor++;
+  for (const [key, date] of [...ledger]) { const [rev, n] = key.split(':').map(Number), to = rows.findIndex(r => r.from === n % len);
+    if (rev !== was.rev || n < anchor || to < 0 || rows[to].step !== old.steps[n % len]) continue;
+    let k = 0, m = now.pointer - 1; for (let i = anchor; i <= n; i++) if (i % len === n % len) k++;
+    while (k) if (++m % rows.length === to) k--;
+    ledger.set(`${now.rev}:${m}`, date); }
+}
+// What the engine says about the next step's miss, against the test's own list.
+function known(d, today, ledger, what) {
+  const x = nextStep(d, today), date = (x && ledger.get(`${x.rev}:${x.occurrence}`)) || null;
+  assert.equal(x ? x.missedOn : null, date, what + ': missedOn'); assert.equal(st(d).missRecordedFor, date ? x.occurrence : null, what + ': missRecordedFor');
+}
+const freeze = o => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); Object.values(o).forEach(freeze); } return o; };
 const bare = d => ({ s: { ...st(d), scheduleVersion: 0, updatedAt: 0 }, r: d.dayrecords.map(r => ({ ...r, updatedAt: 0 })), o: d.overrides });
 const slot = p => ({ value: p.value, source: p.source, rev: p.rev, occurrence: p.occurrence });
 
@@ -46,28 +86,34 @@ function scenario(seed, stats) {
   const step = () => (rand() < 0.2 ? 'rest' : rand() < 0.12 ? 'none' : pick(routines));
   let today = MON, d = make({ plans: PLANS.map(p => plan(p, ...Array.from({ length: 1 + int(9) }, step))), active: rand() < 0.15 ? null : PLANS[0], pointer: int(12) });
   const when = () => addDays(today, int(16)), counts = o => o.overrides.filter(x => !x.deleted);
-  let lastAction = null;
+  let lastAction = null, plot = []; const ledger = new Map();
+  // Random steps alone never bring a missed workout back after another one was missed, so sometimes this plays out:
+  // the missed workout is pinned away one day ahead, the next one comes up today and is missed, the pin is reverted.
+  const bury = () => { const x = nextStep(d, today), next = addDays(today, 1);
+    if (x && x.missedOn && x.date === today && !counts(d).some(o => o.date === next)) plot = [['shift', { date: today }], ['clear', { date: next }], ['revert', { date: today }], ['roll'], ['revert', { date: next }], ['roll']]; };
   for (let i = 0, n = 5 + int(36); i < n; i++) {
-    const name = pick(['roll', 'roll', 'roll', 'log', 'assign', 'move', 'move', 'swap', 'clear', 'skip', 'shift', 'undo', 'undo', 'undoLast', 'revert', 'revert', 'activate', 'cancelActivation', 'editPlan', 'editPlan', 'deletePlan', 'restorePlan']);
-    const what = `seed ${seed} step ${i} ${name}`, before = d;
+    if (!plot.length && rand() < 0.3) bury();
+    const script = plot.shift(), name = script ? script[0] : pick(['roll', 'roll', 'roll', 'log', 'assign', 'move', 'move', 'swap', 'clear', 'skip', 'shift', 'undo', 'undo', 'undoLast', 'revert', 'revert', 'activate', 'cancelActivation', 'editPlan', 'editPlan', 'deletePlan', 'restorePlan']);
+    const what = `seed ${seed} step ${i} ${name}`, before = freeze(d); // I7, I8: writing to any record it was given throws
     if (name === 'log') { // I2, I5: logging, now or for a past day, never moves the plan
       const date = addDays(today, -int(4)), routine = pick(['Push', 'Pull', 'Legs', 'Upper']);
       if (!d.sessions.some(s => s.date === date && s.routineId === R[routine])) d = log(d, date, routine, 1 + int(3));
       assert.deepEqual(oracle(d, today), oracle(before, today), what); assert.equal(st(d), st(before)); continue;
     }
     if (name === 'roll') {
-      const n = 1 + int(10), to = addDays(today, n);
+      const n = script ? 1 : 1 + int(10), to = addDays(today, n);
       for (let k = 1; k < n; k++) if (rand() < 0.5) { const p = oracle(d, today)[k]; if (p.value !== 'rest' && p.value !== 'none' && !d.sessions.some(s => s.date === p.date && s.routineId === p.value)) d = log(d, p.date, Object.keys(R).find(x => R[x] === p.value), 1 + int(3)); }
       const base = d; let daily = d; for (let k = 1; k <= n; k++) daily = roll(daily, addDays(today, k));
       d = roll(base, to); assert.deepEqual(bare(d), bare(daily), what + ': I9 all at once = daily'); assert.equal(rollover(d, ctx(to)), null, what + ': I9 again');
       always(base, d, to, what);
-      const fresh = d.dayrecords.slice(base.dayrecords.length); assert.equal(fresh.length, n, what + ': one record a day');
-      for (const r of fresh) if (r.outcome === 'missed' && r.source === 'sequence') { // I6, as §5.2 tracks it: never twice in a row
-        const prev = d.dayrecords.filter(x => x.source === 'sequence' && x.outcome === 'missed' && x.date < r.date).at(-1);
-        assert.ok(!prev || prev.rev !== r.rev || prev.occurrence !== r.occurrence, what + ': I6');
-        assert.ok(!d.sessions.some(s => s.date === r.date && s.routineId === r.planned), what + ': I6 it was logged');
-        assert.ok(st(d).rev !== r.rev || st(d).pointer > r.occurrence || oracle(d, to).some(p => p.rev === r.rev && p.occurrence === r.occurrence) || counts(d).some(o => o.consumes && o.consumes.rev === r.rev && o.consumes.n === r.occurrence), what + ': I6 still pending');
-      }
+      const latest = [...ledger.values()].sort().at(-1), want = settled(base, to, ledger), fresh = d.dayrecords.slice(base.dayrecords.length), z = st(d);
+      assert.deepEqual(fresh.map(row), want.days, what + ': §5.2 every day');
+      assert.deepEqual([z.sequenceId, z.rev, z.pointer, !!z.pendingActivation, z.lastRolloverDate], [want.at.plan, want.at.rev, want.at.n, want.waiting, addDays(to, -1)], what + ': §5.2 the rotation');
+      const misses = d.dayrecords.filter(x => x.source === 'sequence' && x.outcome === 'missed').map(x => `${x.rev}:${x.occurrence}`);
+      assert.equal(new Set(misses).size, misses.length, what + ': I6 once in all of history');
+      stats.returned = (stats.returned || 0) + want.days.filter(x => x[5] === 'repeat-miss' && ledger.get(x[4]) < latest).length; // another miss came in between
+      stats.repeat = (stats.repeat || 0) + want.days.filter(x => x[5] === 'repeat-miss').length;
+      known(d, to, ledger, what);
       assert.equal(d.sessions, base.sessions); assert.equal(d.overrides.length, base.overrides.length); today = to; lastAction = null; stats.roll = (stats.roll || 0) + 1; continue;
     }
     const pins = counts(d).filter(o => o.date >= today), seqId = pick(PLANS), old = d.sequences.find(p => p.id === seqId);
@@ -88,10 +134,11 @@ function scenario(seed, stats) {
         else if (kind === 2) { const [x] = rows.splice(int(rows.length), 1); rows.splice(at, 0, x); } else { const j = int(rows.length); rows[j] = { ...rows[j], step: good() }; } }
       args = { sequenceId: seqId, rows, startRow: int(rows.length) };
     }
+    if (script) args = script[1];
     let r;
     try { const c = ctx(today, { expect: ticket(d, today) }); r = act(d, op, args, c); r.actionId = c.actionId; }
     catch (e) { if (e.name !== 'ScheduleError') { e.message = what + ': ' + e.message; throw e; } assert.equal(d, before); assert.notEqual(e.code, 'stale', what); stats.refused = (stats.refused || 0) + 1; continue; }
-    d = r.data; stats[name] = (stats[name] || 0) + 1;
+    d = r.data; assert.deepEqual(Object.keys(r.changes).sort(), ['dayrecords', 'overrides', 'seqstate', 'sequences'], what + ': I8 only these stores'); assert.equal(r.changes.dayrecords.length, 0, what + ': I7'); stats[name] = (stats[name] || 0) + 1;
     always(before, d, today, what);
     assert.deepEqual([d.sessions, d.entries, d.dayrecords], [before.sessions, before.entries, before.dayrecords], what + ': I7 I8');
     const a = oracle(before, today), b = oracle(d, today);
@@ -113,10 +160,12 @@ function scenario(seed, stats) {
       assert.equal(st(d).pointer, st(before).pointer, what + ': I5'); lastAction = null;
     } else lastAction = null;
     if (['revert', 'undo'].includes(op)) { const gone = before.overrides.filter(o => op === 'undo' ? o.actionId === args.actionId : o.date === args.date).map(o => o.date);
-      const moved = a.filter((p, k) => !gone.includes(p.date) && (p.value !== b[k].value || p.source !== b[k].source)).map(p => p.date);
-      assert.equal(r.needsPreview, moved.length > 0, what + ': only as previewed'); assert.equal(st(d).pointer, st(before).pointer, what + ': I5'); }
+      const moved = a.filter((p, k) => !gone.includes(p.date) && ['value', 'source', 'rev', 'occurrence'].some(f => p[f] !== b[k][f])).map(p => p.date);
+      assert.equal(r.needsPreview, moved.length > 0, what + ': only as previewed'); assert.deepEqual(r.changedDates[0], moved[0], what + ': the first change'); assert.equal(st(d).pointer, st(before).pointer, what + ': I5'); }
     if (['deletePlan', 'restorePlan'].includes(op)) assert.deepEqual(b, a, what + ': I2');
     if (!['undo', 'revert'].includes(op)) for (const o of counts(before)) { const x = d.overrides.find(y => y.id === o.id); if (x.actionId === o.actionId) assert.deepEqual([x.date, x.value, x.deleted], [o.date, o.value, false], what + ': I11'); }
+    if (op === 'editPlan') moveLedger(ledger, before, d, args, old);
+    known(d, today, ledger, what);
     if (op === 'editPlan') editRules(before, d, args, old, a, b, today, what);
     assert.deepEqual(r.after, project(d, today, scheduleDay(d, today), addDays(scheduleDay(d, today), 13)), what + ': preview = result');
   }
@@ -150,5 +199,7 @@ test('1,000 seeded schedules keep every invariant §4 marks', () => {
   for (let seed = only ? +only : 1, end = only ? +only : 1000; seed <= end; seed++) scenario(seed, stats);
   if (only) return;
   for (const n of ['roll', 'assign', 'move', 'swap', 'clear', 'skip', 'shift', 'undo', 'undoLast', 'revert', 'activate', 'cancelActivation', 'editPlan', 'deletePlan', 'restorePlan']) assert.ok(stats[n] >= 50, `${n} ran only ${stats[n] || 0} times`);
+  assert.ok(stats.returned >= 20, `a miss came back after another one only ${stats.returned} times`);
+  assert.ok(stats.repeat >= 50, 'too few repeated misses');
   if (process.env.LB_STATS) console.log(JSON.stringify(stats));
 });
