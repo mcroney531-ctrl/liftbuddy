@@ -27,7 +27,7 @@ async function site(build = 'n1') {
     res.end(body);
   });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
-  s.url = `http://127.0.0.1:${server.address().port}`; s.v2 = s.url + '/v2/'; s.blank = s.url + '/manifest.json';
+  s.url = `http://127.0.0.1:${server.address().port}`; s.v2 = s.url + '/v2/#settings'; s.blank = s.url + '/manifest.json';
   s.stop = async () => { server.closeAllConnections(); await new Promise(r => server.close(r)).catch(() => {}); };
   return s;
 }
@@ -78,7 +78,7 @@ const tests = {
     const { prepareV2Backup } = await import('../../v2/js/migrate/backup-file.js');
     const out = {};
     for (const [name, b] of Object.entries(P2)) {
-      const t = await open(); const page = t.page;
+      const t = await open(); const page = t.page; await page.clock.setFixedTime(new Date('2026-12-16T12:00:00')); // no past days to settle
       await page.goto(s.blank); await page.evaluate(([st]) => rawdb.phase2(st), [b.stores]);
       await page.goto(s.v2, NAV); await see(page, DATA);
       const d = await dump(page), exported = await inApp(page, 'db => db.exportV2()');

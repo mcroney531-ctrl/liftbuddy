@@ -256,5 +256,17 @@ export function finishSession(data, { date, routineId, finished }, { today, now 
   return result(w, { ...rest, ...(finished ? { finishedAt: now } : {}), updatedAt: now }, [], {}, {});
 }
 
-/** Ids of drafts more than two weeks old (§5.1). Not to be used at boot before gate G2 is met (§18): age alone doesn't say a draft is abandoned. */
-export const oldDrafts = (drafts, today) => drafts.filter(d => !validateRecord('drafts', d) && d.date < addDays(today, -14)).map(d => d.id);
+/**
+ * Ids of the drafts that can go (gate G2, §18). Age alone doesn't say a draft is abandoned: its day and its last change
+ * must both be more than two weeks back, and nothing in it can still be wanted. It stays if a ✓ or an addition in it never
+ * finished saving, or if its workout was started and isn't complete or finished. Anything unreadable stays too.
+ */
+export function oldDrafts({ drafts, sessions, entries }, { today, now }) {
+  const over = d => {
+    const id = workoutId(d.date, d.routineId), mine = sessions.filter(s => s && (s.id === id || (s.date === d.date && s.routineId === d.routineId)));
+    if (!mine.length) return !entries.some(e => e && e.sessionId === id);
+    return mine.length === 1 && !validateRecord('sessions', mine[0]) && ['complete', 'finished'].includes(sessionStatus(mine[0], entries, { date: d.date, today }));
+  };
+  return drafts.filter(d => !validateRecord('drafts', d) && d.date < addDays(today, -14) && d.updatedAt < now - 14 * 864e5
+    && !Object.values(d.slots).some(s => s.pendingEntryId) && over(d)).map(d => d.id);
+}

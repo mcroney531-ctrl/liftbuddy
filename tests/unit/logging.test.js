@@ -165,8 +165,17 @@ test('an unreadable draft is copied aside and doesn\'t block logging', () => {
   const bad = { id: `${TODAY}:${PUSH}`, date: TODAY, routineId: PUSH, slots: 'x', updatedAt: 1 }, d = { ...make(), drafts: [bad] }; eq(view(d, 20, PUSH).staleDraft, true);
   const p = S.prepareEntry(d, tap(s1, X.bench, 135, { seen: null }), ctx()); same(p.changes.quarantine[0].record, bad); same(done(d, 20, PUSH, s1, X.bench, 135).drafts, []);
 });
-test('drafts older than two weeks are cleaned up; entries they held stay', () => {
-  const drafts = [5, 6, 20, 30].map(n => ({ id: `${D(n)}:${PUSH}`, date: D(n), routineId: PUSH, slots: {}, updatedAt: 1 })); same(S.oldDrafts([...drafts, { id: 'x' }], TODAY), [drafts[0].id]);
+test('G2: only drafts nobody can still want are cleaned up, whatever their date', () => {
+  const now = 1e12, long = now - 15 * 864e5, draft = (n, slot = {}, updatedAt = long) => ({ id: `${D(n)}:${PUSH}`, date: D(n), routineId: PUSH, slots: { [s1]: { exerciseId: X.bench, weight: 50, ...slot } }, updatedAt });
+  const gone = (drafts, d = make()) => S.oldDrafts({ sessions: d.sessions, entries: d.entries, drafts }, { today: TODAY, now });
+  same(gone([draft(5), draft(6), draft(20), draft(30), { id: 'x' }]), [draft(5).id]); // only browsed, and more than 14 days back
+  same(gone([draft(1, { pendingEntryId: id('e', 1) })]), []); // a ✓ or an addition that never finished saving
+  same(gone([draft(1, {}, now - 13 * 864e5)]), []); // an old day, being filled in now
+  const partial = done(make(), 1, PUSH, s1, X.bench, 50), typed = { ...draft(1), slots: { [s2]: { exerciseId: X.fly, weight: 30 } } }; same(gone([typed], partial), []); // started, not finished
+  const full = done(partial, 1, PUSH, s2, X.fly, 30), bonus = { ...draft(1), slots: { [s3]: { exerciseId: X.dip } } }; same(gone([bonus], full), [bonus.id]);
+  same(gone([typed], go(partial, 'finishSession', { ...on(1), finished: true })), [typed.id]);
+  const undone = go(partial, 'undoEntry', { ...on(1), seen: entry(partial, s1) }); same(gone([draft(1)], undone), []); // Undo put its values there
+  same(gone([typed], { ...partial, sessions: [] }), []); same(gone([typed], { ...full, sessions: full.sessions.map(s => ({ ...s, routineSnapshot: {} })) }), []); // damaged: nothing goes
 });
 test('the scheduling engine and the status agree on done and partial', () => {
   for (const n of [0, 1, 2, 3]) { let d = sched.make(); const r = d.routines[0], args = i => ({ date: sched.MON, routineId: r.id, slotId: r.slots[i].id, exerciseId: r.slots[i].exerciseIds[0], weight: 5, entryId: id('e', 910000 + i) });

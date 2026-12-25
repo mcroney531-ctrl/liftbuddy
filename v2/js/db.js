@@ -10,6 +10,7 @@ import { uuidv4, isUuid } from './model/ids.js';
 import { act, rollover, rolloverDue, scheduleProblems, loggingProblems, ticket } from './model/schedule.js';
 import * as logging from './model/session.js';
 import { resolveUncertain } from './model/carryover.js';
+import { weekView, weekFrom } from './model/week.js';
 import { addDays, toKey } from './model/dates.js';
 import { prepareV2Backup, validateV1Snapshot, validateBackupsStore, checkJournal, V1_SNAPSHOT_ID } from './migrate/backup-file.js';
 export { parseV1Backup, parseV2Backup } from './migrate/backup-file.js';
@@ -303,6 +304,21 @@ const shown = ({ data, ...r }) => r;
 export const loadSchedule = () => scheduleTx(false, (data, { today }) => ({ data, today, ticket: ticket(data, today), due: rolloverDue(data, today) }));
 /** Settles past days and an activation that starts today. Safe to call at any time, from any tab. @returns true if it wrote. */
 export const rolloverNow = async () => !!(await scheduleTx(true, (data, c) => rollover(data, c))).data;
+/** The week that holds `date` (none = this week), as week.js describes it. Reads only, in one transaction. */
+export async function loadWeek(date) {
+  let view;
+  await atomic(false, [...SCHEDULE_STORES, 'exercises', 'sessions', 'entries'], (tx, all) => all([...SCHEDULE_STORES, 'exercises'].map(s => tx.objectStore(s).getAll()), lists => {
+    const data = Object.fromEntries([...SCHEDULE_STORES, 'exercises'].map((s, i) => [s, lists[i]])), at = new Date(), today = toKey(at), from = weekFrom(date, today), to = addDays(from, 6);
+    const wrong = scheduleProblems(data); if (wrong.length) throw new DbError('damaged', wrong.slice(0, 10).join('\n'));
+    const first = addDays(data.seqstate[0].lastRolloverDate, 1), range = IDBKeyRange.bound(first < from ? first : from, today > to ? today : to);
+    all([tx.objectStore('sessions').index('by_date').getAll(range)], ([sessions]) => {
+      const days = Array.from({ length: 7 }, (_, i) => addDays(from, i)); // entries whose session is gone are found under the workout's own id
+      const ids = new Set([...sessions.map(s => s.id), ...days.flatMap(d => data.routines.map(r => logging.workoutId(d, r.id)))]);
+      all([...ids].map(id => tx.objectStore('entries').index('by_session').getAll(id)), entries => { view = weekView({ ...data, sessions, entries: entries.flat() }, { today, now: at.getTime(), from }); });
+    });
+  }));
+  return view;
+}
 /** What an action would do. Writes nothing. The `ticket` goes back to saveSchedule with the same arguments. */
 export const previewSchedule = async (name, args) => shown(await scheduleTx(false, (data, c) => { const { changes, ...r } = act(data, name, args, c); return { ...r, ticket: ticket(data, c.today) }; }));
 /** Saves an action, but only if the schedule and the date are still the ones `seen` came from; otherwise ScheduleError 'stale'. */
@@ -314,7 +330,7 @@ export async function saveSchedule(name, args, seen) {
 
 /* ---------------- logging a workout (TECHNICAL_ARCHITECTURE §5.1) ---------------- */
 
-const LOG_STORES = ['routines', 'exercises', 'sessions', 'entries', 'drafts', 'importedWeights'];
+const LOG_STORES = ['routines', 'exercises', 'sessions', 'entries', 'drafts', 'importedWeights', 'seqstate'];
 
 // Runs one of session.js's functions on what's stored now, and writes its result: all in one transaction. A write reads
 // only that day's workouts (and entries left under this one's id without a session), unless `history` is asked for. New sessions and entries are added, never put: even an id
@@ -323,18 +339,21 @@ async function logTx(write, { date, routineId }, history, work) {
   let out;
   await atomic(write, write ? [...LOG_STORES, 'quarantine'] : LOG_STORES, (tx, all) => {
     const st = n => tx.objectStore(n), whole = n => st(n).getAll(), at = new Date(), c = { today: toKey(at), now: at.getTime() };
-    const go = ([routines, exercises, sessions, draft, importedWeights = []], entries) => {
+    const go = ([routines, exercises, state, sessions, draft, importedWeights = []], entries) => {
       const { changes, ...rest } = work({ routines, exercises, sessions, entries, drafts: draft ? [draft] : [], importedWeights }, c);
       out = rest;
       if (!write || !changes) return;
+      // Gate G1 (§18): what's logged on a past day decides what that day becomes, so the schedule has to have settled it first.
+      // Read here, with the date as it is now: neither midnight nor another tab can get in between.
+      if ((changes.sessions || changes.entries) && date < c.today && !(state.length === 1 && date <= state[0].lastRolloverDate)) throw new DbError('unsettled', 'The schedule hasn\'t settled that day yet, so nothing was saved. Try again.');
       for (const [n, had] of [['sessions', sessions], ['entries', entries]]) for (const r of changes[n] || []) had.some(x => x.id === r.id) ? st(n).put(r) : st(n).add(r);
       for (const q of changes.quarantine || []) st('quarantine').put({ id: `drafts:${q.record.id}`, store: 'drafts', why: q.why, record: q.record, at: c.now });
       for (const d of changes.drafts || []) st('drafts').put(d);
       for (const id of changes.removeDrafts || []) st('drafts').delete(id);
     };
-    const base = [whole('routines'), whole('exercises')], draft = st('drafts').get(`${date}:${routineId}`);
-    if (history) all([...base, whole('sessions'), draft, whole('importedWeights'), whole('entries')], got => go(got.slice(0, 5), got[5]));
-    else all([...base, st('sessions').index('by_date').getAll(date), draft], got => all([...new Set([logging.workoutId(date, routineId), ...got[2].map(s => s.id)])].map(id => st('entries').index('by_session').getAll(id)), e => go(got, e.flat())));
+    const base = [whole('routines'), whole('exercises'), whole('seqstate')], draft = st('drafts').get(`${date}:${routineId}`);
+    if (history) all([...base, whole('sessions'), draft, whole('importedWeights'), whole('entries')], got => go(got.slice(0, 6), got[6]));
+    else all([...base, st('sessions').index('by_date').getAll(date), draft], got => all([...new Set([logging.workoutId(date, routineId), ...got[3].map(s => s.id)])].map(id => st('entries').index('by_session').getAll(id)), e => go(got, e.flat())));
   });
   return out;
 }
@@ -347,7 +366,15 @@ export async function loadDay(date, routineId) {
   if (view.staleDraft && canWrite()) await logTx(true, { date, routineId }, false, (data, c) => logging.dropDraft(data, { date, routineId }, c)).catch(() => {});
   return view;
 }
-const logged = (work, args, extra) => logTx(true, args, logging.needsHistory(args), (data, c) => work(data, args, { ...c, ...extra }));
+// Settles past days first where the write needs it, then runs the same write again on what's stored then (G1). If they can't be
+// settled, that error is the result and nothing is logged.
+async function logged(work, args, extra) {
+  for (let tries = 0; ; tries++) {
+    try { return await logTx(true, args, logging.needsHistory(args), (data, c) => work(data, args, { ...c, ...extra })); }
+    catch (e) { if (e.kind !== 'unsettled' || tries >= 2) throw e; }
+    await rolloverNow();
+  }
+}
 
 /** { date, routineId, slotId, exerciseId, weight | sets, add }: `add` = the action from startAdd, on a slot that's already logged. */
 export const saveDraft = args => logged(logging.saveDraft, args);
@@ -384,8 +411,10 @@ export async function resolveWeight(seen, choice) {
     const at = new Date(); tx.objectStore('importedWeights').put(resolveUncertain(w, choice, { today: toKey(at), now: at.getTime() }));
   }));
 }
-/** Removes drafts more than two weeks old. Nothing calls it yet: gate G2 comes first (TECHNICAL_ARCHITECTURE §18). */
-export const pruneDrafts = () => atomic(true, ['drafts'], (tx, all) => all([tx.objectStore('drafts').getAll()], ([list]) => { for (const id of logging.oldDrafts(list, toKey(new Date()))) tx.objectStore('drafts').delete(id); }));
+/** Removes abandoned drafts; oldDrafts says which (gate G2, TECHNICAL_ARCHITECTURE §18). */
+export const pruneDrafts = () => atomic(true, ['drafts', 'sessions', 'entries'], (tx, all) => all(['drafts', 'sessions', 'entries'].map(s => tx.objectStore(s).getAll()), ([drafts, sessions, entries]) => {
+  const at = new Date(); for (const id of logging.oldDrafts({ drafts, sessions, entries }, { today: toKey(at), now: at.getTime() })) tx.objectStore('drafts').delete(id);
+}));
 
 /* ---------------- v1: read-only ---------------- */
 

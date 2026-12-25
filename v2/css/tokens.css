@@ -1,0 +1,21 @@
+/* Design tokens (VISUAL_INTERACTION_GUIDE §3.1), adjusted for contrast. tests/unit/tokens.test.js checks the pairs used for text and icons. */
+:root {
+  --navy: #142C50; --header: #102963; --cobalt: #2348BA; --cobalt-tint: #E5ECFF;
+  --page: #F2F5FA; --card: #FFFFFF; --line: #DDE4EF; --text: #142033; --muted: #526174;
+  --green: #0F7440; --mint: #70E2AE; --red: #B42318; --on-dark: #FFFFFF; --on-dark-muted: #C6D3F2;
+  /* One jewel tone per workout color, and its pale tint. Workouts keep the color the owner gave them. */
+  --red-tone: #A62962; --red-tint: #F9EDF3;       /* raspberry */
+  --green-tone: #087A7E; --green-tint: #E6F4F4;   /* teal */
+  --purple-tone: #7850B6; --purple-tint: #F2EDF9;
+  --amber-tone: #A86E08; --amber-tint: #FBF3E3;   /* saffron */
+  --blue-tone: #4468B8; --blue-tint: #EBF0FA;     /* periwinkle */
+  --pink-tone: #C03A6B; --pink-tint: #FBECF2;
+  --teal-tone: #2C7A62; --teal-tint: #E8F4F0;     /* emerald */
+  --rest-tone: #68748A; --rest-tint: #ECEFF4;
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --nav: 60px; --shadow: 0 1px 2px rgba(16,41,99,.06), 0 2px 8px rgba(16,41,99,.05);
+}
+.tone-red { --tone: var(--red-tone); --tint: var(--red-tint); } .tone-green { --tone: var(--green-tone); --tint: var(--green-tint); }
+.tone-purple { --tone: var(--purple-tone); --tint: var(--purple-tint); } .tone-amber { --tone: var(--amber-tone); --tint: var(--amber-tint); }
+.tone-blue { --tone: var(--blue-tone); --tint: var(--blue-tint); } .tone-pink { --tone: var(--pink-tone); --tint: var(--pink-tint); }
+.tone-teal { --tone: var(--teal-tone); --tint: var(--teal-tint); } .tone-rest { --tone: var(--rest-tone); --tint: var(--rest-tint); }

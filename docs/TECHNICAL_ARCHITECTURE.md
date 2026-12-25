@@ -622,11 +622,37 @@ Following the owner + GPT walkthrough (PRODUCT_DECISIONS), the two Phase 3 gates
 | **New dataset checks** (PR #9, L3) | An entry's exercise must be one of its slot's choices in the session's snapshot, and a correction must be of an entry in the same session and slot. Restore refuses a file that breaks either. |
 | **The same observation** (PR #9, L4) | Equal ids compare equal, and nothing else is compared (ROLLBACK_SPEC §5.4). |
 | **An unreadable draft** | Copied to `quarantine` before it's replaced. |
-| **Old drafts** | `pruneDrafts()` removes those more than 14 days old. Nothing calls it, and nothing may until gate G2 is met. |
+| **Old drafts** | `pruneDrafts()` runs when the app opens, and removes only what gate G2 below allows. |
 
-**Mandatory integration gates (GPT, PR #9 review).** Both must be enforced and tested before the Day screen ships.
+**Mandatory integration gates (GPT, PR #9 review).** Both must be enforced and tested before the Day screen ships. **Enforced since slice 3.4, §19.**
 
 | Gate | Requirement |
 |---|---|
 | **G1** | The schedule rollover settles **before** a past-dated workout is logged or corrected, also when the action crosses midnight. A backfilled entry must never advance a rotation that hadn't been settled yet. |
 | **G2** | Draft pruning tells dormant drafts from recoverable pending completions and partial workouts still in progress. Recoverable work is never deleted only because its workout date is more than 14 days old. |
+
+## 19. App shell and Week (slice 3.4)
+
+`model/week.js` works out what a week shows, `ui/screens.js` turns it into HTML, and `main.js` loads, draws and wires. The tokens are in `css/tokens.css`; a unit test checks the contrast of every pair used.
+
+**How the gates are enforced**
+
+| Gate | What the code does |
+|---|---|
+| **G1** | The transaction that would write a session or an entry reads the schedule and the date itself. If the workout's day has passed and isn't settled, it writes nothing. `db.js` then runs the rollover and tries the same action again. This covers ✓, Add another, Correct, Undo and Finish, and there's no way to log around it. If the rollover can't run, the action is refused with that reason. |
+| **G1, at midnight** | What was saved before midnight counts for that day. A ✓ whose entry is saved after midnight is a later entry: if nothing else was logged, the day is `missed`, the entry is kept on its date, and the rotation holds. |
+| **G1, damaged days** | Today can still be logged when an earlier day can't be settled: today's entries don't decide what an earlier day becomes. |
+| **G2** | A draft goes only if its day **and** its last change are more than 14 days back, no ✓ or addition in it is unfinished, and its workout was never started, or is complete or finished. Unreadable or damaged records keep it. |
+
+**Points settled while building**
+
+| Point | What the code does |
+|---|---|
+| **When days are settled** | On opening, after a migration or restore, when the app is visible again, and at midnight. A tab that can't save works out the same result in memory and writes nothing. |
+| **What a day shows** | Settled days: the DayRecord's plan. Today and later: the projection. Either way the state comes from the entries, so a later correction shows. Names and colors of logged workouts come from their snapshot. Workouts nobody planned are listed under the planned one. |
+| **Honest unknowns** | "No record" for days before the schedule began, "Not tracked in the old app" for v1's past plans, "Not settled yet" if the rollover can't run. None of them is shown as missed. |
+| **Damaged records** | A damaged workout is marked on its day and the rest of Week still shows. A damaged schedule shows its problem and a way to the backup. |
+| **Navigation** | The address holds the screen (`#week`, `#day/<date>/<routine>`), so the phone's Back works. Changing weeks replaces the address instead of adding to it. |
+| **Workout colors** | Each of v1's seven colors has a jewel tone, and a workout keeps the color it was given. The guide's colors per workout are proposals, "not data-migration rules" (§3.1), so nothing is recolored. |
+| **Opening a day** | A read-only view of the movements, the remembered exercise and its last weight. Slice 3.5 replaces it. |
+| **Plan, Library, History** | Plan and Library list what's saved, read-only; History says it isn't built yet. Slices 3.7 to 3.9 build them. |
