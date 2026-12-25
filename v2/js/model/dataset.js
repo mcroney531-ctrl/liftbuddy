@@ -17,11 +17,11 @@ const num = v => typeof v === 'number' && Number.isFinite(v);
 // A validator must report malformed input, never throw on it.
 export const safely = (label, f) => { try { return f(); } catch (e) { return [`${label}: malformed (${e && e.message || e})`]; } };
 
-/** @returns string[] problems (empty = valid). `records` maps store → array. */
+/** @returns string[] problems (empty = valid). `records` maps store → array. `onProblem(store, id, why)` gets each one too. */
 export function validateDataset(records, opts) { return safely('records', () => checkDataset(records, opts)); }
-function checkDataset(records, { requireAllStores = false, drafts = [] } = {}) {
+function checkDataset(records, { requireAllStores = false, drafts = [], onProblem = () => {} } = {}) {
   const problems = [];
-  const p = (s, id, why) => problems.push(`${s}${id !== undefined ? ' ' + id : ''}: ${why}`);
+  const p = (s, id, why) => { problems.push(`${s}${id !== undefined ? ' ' + id : ''}: ${why}`); onProblem(s, id, why); };
   if (!obj(records)) return ['records: not an object'];
   for (const s of Object.keys(records)) if (!RECORD_STORES.includes(s)) p(s, undefined, 'unknown store');
   // Cross-record checks below see only records that passed their own validator.
@@ -116,15 +116,18 @@ function checkDataset(records, { requireAllStores = false, drafts = [] } = {}) {
     const k = `${s.date}:${s.routineId}`;
     if (perDay.has(k)) p('sessions', s.id, `second session for the same routine on ${s.date}`);
     perDay.add(k);
-    slotsOf.set(s.id, new Set(s.routineSnapshot.slots.map(x => x.id)));
+    slotsOf.set(s.id, new Map(s.routineSnapshot.slots.map(x => [x.id, x.exerciseIds])));
     for (const sl of s.routineSnapshot.slots) for (const e of sl.exerciseIds) if (!ex.has(e)) p('sessions', s.id, `slot "${sl.label}" refers to a missing exercise ${e}`);
   }
-  const en = ids('entries');
+  const en = new Map(list('entries').map(e => [e.id, e]));
   for (const e of list('entries')) {
     if (!e) continue;
     if (!ss.has(e.sessionId)) p('entries', e.id, 'refers to a missing session');
     else if (!slotsOf.get(e.sessionId).has(e.slotId)) p('entries', e.id, 'refers to a slot that its session doesn\'t have');
-    if (e.correctedFrom && !en.has(e.correctedFrom)) p('entries', e.id, 'corrects a missing entry');
+    else if (!slotsOf.get(e.sessionId).get(e.slotId).includes(e.exerciseId)) p('entries', e.id, 'has an exercise that wasn\'t a choice in its slot');
+    const from = e.correctedFrom && en.get(e.correctedFrom);
+    if (e.correctedFrom && !from) p('entries', e.id, 'corrects a missing entry');
+    else if (from && (from.sessionId !== e.sessionId || from.slotId !== e.slotId)) p('entries', e.id, 'corrects an entry of another slot');
     if (!ex.has(e.exerciseId)) p('entries', e.id, 'refers to a missing exercise');
   }
   // drafts: a slot may be gone from the routine by now (dropped when the day opens, §5.1), the rest must resolve

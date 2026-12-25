@@ -8,6 +8,8 @@ import { RECORD_STORES, SCHEMA, validateDataset, validateMeta, expectedCounts, s
 import { upgradeToV3 } from './model/upgrade.js';
 import { uuidv4, isUuid } from './model/ids.js';
 import { act, rollover, rolloverDue, scheduleProblems, loggingProblems, ticket } from './model/schedule.js';
+import * as logging from './model/session.js';
+import { resolveUncertain } from './model/carryover.js';
 import { addDays, toKey } from './model/dates.js';
 import { prepareV2Backup, validateV1Snapshot, validateBackupsStore, checkJournal, V1_SNAPSHOT_ID } from './migrate/backup-file.js';
 export { parseV1Backup, parseV2Backup } from './migrate/backup-file.js';
@@ -44,6 +46,18 @@ function writeTx(db, names) {
   const tx = db.transaction(names, 'readwrite'), done = txDone(tx);
   fence.track(done);
   return { tx, done };
+}
+
+// One transaction, driven by callbacks so it never goes idle (and never auto-commits) between reading and writing.
+// `start(tx, all)`: all(requests, next) calls next(results). Anything thrown aborts it: nothing is written.
+async function atomic(write, names, start) {
+  const db = await openV2();
+  const { tx, done } = write ? writeTx(db, names) : (t => ({ tx: t, done: txDone(t) }))(db.transaction(names));
+  let why = null;
+  const step = f => (...a) => { try { f(...a); } catch (e) { why ||= e; try { tx.abort(); } catch {} } };
+  const all = (reqs, next) => { const got = []; let left = reqs.length; if (!left) return next(got); reqs.forEach((r, i) => { r.onsuccess = step(() => { got[i] = r.result; if (--left === 0) next(got); }); }); };
+  step(start)(tx, all);
+  try { await done; } catch (e) { throw why || e; }
 }
 
 /* ---------------- opening, creating and upgrading ---------------- */
@@ -263,14 +277,9 @@ const SCHEDULE_STORES = ['routines', 'sequences', 'seqstate', 'overrides', 'dayr
 // returns: all in one transaction, from what's stored now and today's date now. Chained from callbacks, so the
 // transaction never goes idle. Any refusal or error aborts it, and nothing is written.
 async function scheduleTx(write, work) {
-  const db = await openV2(), names = [...SCHEDULE_STORES, 'exercises', 'sessions', 'entries'];
-  const { tx, done } = write ? writeTx(db, names) : (t => ({ tx: t, done: txDone(t) }))(db.transaction(names));
-  let why = null, out;
-  const abort = e => { why ||= e; try { tx.abort(); } catch {} };
-  const step = f => (...a) => { try { f(...a); } catch (e) { abort(e); } };
-  const all = (reqs, next) => { const got = []; let left = reqs.length; if (!left) return next(got); reqs.forEach((r, i) => { r.onsuccess = step(() => { got[i] = r.result; if (--left === 0) next(got); }); }); };
+  let out;
   const damaged = problems => { if (problems.length) throw new DbError('damaged', 'The saved schedule has a problem, so nothing was changed:\n' + problems.slice(0, 10).join('\n')); };
-  step(() => all(SCHEDULE_STORES.map(s => tx.objectStore(s).getAll()), lists => {
+  await atomic(write, [...SCHEDULE_STORES, 'exercises', 'sessions', 'entries'], (tx, all) => all(SCHEDULE_STORES.map(s => tx.objectStore(s).getAll()), lists => {
     const data = Object.fromEntries(SCHEDULE_STORES.map((s, i) => [s, lists[i]])), at = new Date(), today = toKey(at), now = at.getTime();
     damaged(scheduleProblems(data));
     const first = addDays(data.seqstate[0].lastRolloverDate, 1);
@@ -285,8 +294,7 @@ async function scheduleTx(write, work) {
         for (const [s, list] of Object.entries(changes)) for (const r of list) tx.objectStore(s).put(r);
       });
     });
-  }))();
-  try { await done; } catch (e) { throw why || e; }
+  }));
   return out;
 }
 const shown = ({ data, ...r }) => r;
@@ -303,6 +311,81 @@ export async function saveSchedule(name, args, seen) {
   const actionId = uuidv4();
   return { ...shown(await scheduleTx(true, (data, c) => act(data, name, args, { ...c, actionId, expect: seen }))), actionId };
 }
+
+/* ---------------- logging a workout (TECHNICAL_ARCHITECTURE §5.1) ---------------- */
+
+const LOG_STORES = ['routines', 'exercises', 'sessions', 'entries', 'drafts', 'importedWeights'];
+
+// Runs one of session.js's functions on what's stored now, and writes its result: all in one transaction. A write reads
+// only that day's workouts (and entries left under this one's id without a session), unless `history` is asked for. New sessions and entries are added, never put: even an id
+// that's somehow taken can't replace another record.
+async function logTx(write, { date, routineId }, history, work) {
+  let out;
+  await atomic(write, write ? [...LOG_STORES, 'quarantine'] : LOG_STORES, (tx, all) => {
+    const st = n => tx.objectStore(n), whole = n => st(n).getAll(), at = new Date(), c = { today: toKey(at), now: at.getTime() };
+    const go = ([routines, exercises, sessions, draft, importedWeights = []], entries) => {
+      const { changes, ...rest } = work({ routines, exercises, sessions, entries, drafts: draft ? [draft] : [], importedWeights }, c);
+      out = rest;
+      if (!write || !changes) return;
+      for (const [n, had] of [['sessions', sessions], ['entries', entries]]) for (const r of changes[n] || []) had.some(x => x.id === r.id) ? st(n).put(r) : st(n).add(r);
+      for (const q of changes.quarantine || []) st('quarantine').put({ id: `drafts:${q.record.id}`, store: 'drafts', why: q.why, record: q.record, at: c.now });
+      for (const d of changes.drafts || []) st('drafts').put(d);
+      for (const id of changes.removeDrafts || []) st('drafts').delete(id);
+    };
+    const base = [whole('routines'), whole('exercises')], draft = st('drafts').get(`${date}:${routineId}`);
+    if (history) all([...base, whole('sessions'), draft, whole('importedWeights'), whole('entries')], got => go(got.slice(0, 5), got[5]));
+    else all([...base, st('sessions').index('by_date').getAll(date), draft], got => all([...new Set([logging.workoutId(date, routineId), ...got[2].map(s => s.id)])].map(id => st('entries').index('by_session').getAll(id)), e => go(got, e.flat())));
+  });
+  return out;
+}
+
+/** What the Day screen shows, from session.js's dayView, plus `today`. Opening a day creates no session and no entry. */
+export async function loadDay(date, routineId) {
+  const read = () => logTx(false, { date, routineId }, true, (data, { today }) => ({ view: { ...logging.dayView(data, { date, routineId, today }), today } }));
+  const { view } = await read();
+  // Draft slots the workout no longer has are dropped for good. They're already not shown, so failing here changes nothing.
+  if (view.staleDraft && canWrite()) await logTx(true, { date, routineId }, false, (data, c) => logging.dropDraft(data, { date, routineId }, c)).catch(() => {});
+  return view;
+}
+const logged = (work, args, extra) => logTx(true, args, logging.needsHistory(args), (data, c) => work(data, args, { ...c, ...extra }));
+
+/** { date, routineId, slotId, exerciseId, weight | sets, add }: `add` = the action from startAdd, on a slot that's already logged. */
+export const saveDraft = args => logged(logging.saveDraft, args);
+export const dropDraft = args => logged(logging.dropDraft, args);
+/** "Add another". Resolves to { add }: pass it on with everything that belongs to this addition, retries included. */
+export const startAdd = args => logged(logging.startAdd, args, { newId: uuidv4() });
+
+const running = new Map(); // ✓ taps being saved: a repeat of one joins it
+/**
+ * ✓ with the values on the screen, `seen` (the slot's draft it showed: from loadDay, or the last saveDraft or startAdd),
+ * and `add` for an addition. Resolves to { entry } only once it's saved, so the
+ * check can show. If it fails, nothing of the entry exists and the draft still holds it: calling again with the same values retries it;
+ * for other values, load the day again first.
+ */
+export function completeSlot(args) {
+  const { date, routineId, slotId, exerciseId, weight, sets, add } = args, key = JSON.stringify([date, routineId, slotId, exerciseId, weight ?? null, sets ?? null, add ?? null]);
+  if (!running.has(key)) running.set(key, (async () => {
+    const { entryId } = await logged(logging.prepareEntry, args, { newId: uuidv4() });
+    return logged(logging.commitEntry, { ...args, entryId });
+  })().finally(() => running.delete(key)));
+  return running.get(key);
+}
+/** Correct: `seen` is the entry as it was shown. Another exercise replaces it; the same one changes in place. */
+export const correctEntry = args => logged(logging.correctEntry, args, { newId: uuidv4() });
+/** Un-complete: `seen` is the entry as it was shown. */
+export const undoEntry = args => logged(logging.undoEntry, args);
+/** { date, routineId, finished } */
+export const finishSession = args => logged(logging.finishSession, args);
+
+/** The owner's choice for a "date unknown" weight (ROLLBACK_SPEC §5.3), as it was shown. */
+export async function resolveWeight(seen, choice) {
+  await atomic(true, ['importedWeights'], (tx, all) => all([tx.objectStore('importedWeights').get(seen.id)], ([w]) => {
+    if (JSON.stringify(w) !== JSON.stringify(seen)) throw new logging.LogError('stale', 'This weight has changed. Look at it again.');
+    const at = new Date(); tx.objectStore('importedWeights').put(resolveUncertain(w, choice, { today: toKey(at), now: at.getTime() }));
+  }));
+}
+/** Removes drafts more than two weeks old. Nothing calls it yet: gate G2 comes first (TECHNICAL_ARCHITECTURE §18). */
+export const pruneDrafts = () => atomic(true, ['drafts'], (tx, all) => all([tx.objectStore('drafts').getAll()], ([list]) => { for (const id of logging.oldDrafts(list, toKey(new Date()))) tx.objectStore('drafts').delete(id); }));
 
 /* ---------------- v1: read-only ---------------- */
 
