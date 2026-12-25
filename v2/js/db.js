@@ -6,7 +6,7 @@
 import { validateRecord } from './model/validate.js';
 import { RECORD_STORES, SCHEMA, validateDataset, validateMeta, expectedCounts, sessionIdProblems } from './model/dataset.js';
 import { upgradeToV3 } from './model/upgrade.js';
-import { uuidv4, isUuid } from './model/ids.js';
+import { uuidv4, isUuid, SEQSTATE_ID } from './model/ids.js';
 import { act, rollover, rolloverDue, scheduleProblems, loggingProblems, ticket } from './model/schedule.js';
 import * as logging from './model/session.js';
 import { resolveUncertain } from './model/carryover.js';
@@ -332,20 +332,26 @@ export async function saveSchedule(name, args, seen) {
 
 const LOG_STORES = ['routines', 'exercises', 'sessions', 'entries', 'drafts', 'importedWeights', 'seqstate'];
 
+// Whether the schedule's own record says `date` is settled. A damaged record settles nothing: the rollover then reports it.
+const settledThrough = (state, date) => state.length === 1 && state[0].id === SEQSTATE_ID && !validateRecord('seqstate', state[0]) && !state[0].deleted && date <= state[0].lastRolloverDate;
+
 // Runs one of session.js's functions on what's stored now, and writes its result: all in one transaction. A write reads
 // only that day's workouts (and entries left under this one's id without a session), unless `history` is asked for. New sessions and entries are added, never put: even an id
 // that's somehow taken can't replace another record.
 async function logTx(write, { date, routineId }, history, work) {
   let out;
   await atomic(write, write ? [...LOG_STORES, 'quarantine'] : LOG_STORES, (tx, all) => {
-    const st = n => tx.objectStore(n), whole = n => st(n).getAll(), at = new Date(), c = { today: toKey(at), now: at.getTime() };
+    const st = n => tx.objectStore(n), whole = n => st(n).getAll();
     const go = ([routines, exercises, state, sessions, draft, importedWeights = []], entries) => {
+      // The decision boundary (§19): every read is done, and everything from here to the last write request is one synchronous
+      // step. The clock is read here and only here, however long the transaction waited or its reads took.
+      const at = new Date(), c = { today: toKey(at), now: at.getTime() };
       const { changes, ...rest } = work({ routines, exercises, sessions, entries, drafts: draft ? [draft] : [], importedWeights }, c);
       out = rest;
       if (!write || !changes) return;
       // Gate G1 (§18): what's logged on a past day decides what that day becomes, so the schedule has to have settled it first.
-      // Read here, with the date as it is now: neither midnight nor another tab can get in between.
-      if ((changes.sessions || changes.entries) && date < c.today && !(state.length === 1 && date <= state[0].lastRolloverDate)) throw new DbError('unsettled', 'The schedule hasn\'t settled that day yet, so nothing was saved. Try again.');
+      // The settlement marker comes from this same transaction, so no other tab can change it in between.
+      if ((changes.sessions || changes.entries) && date < c.today && !settledThrough(state, date)) throw new DbError('unsettled', 'The schedule hasn\'t settled that day yet, so nothing was saved. Try again.');
       for (const [n, had] of [['sessions', sessions], ['entries', entries]]) for (const r of changes[n] || []) had.some(x => x.id === r.id) ? st(n).put(r) : st(n).add(r);
       for (const q of changes.quarantine || []) st('quarantine').put({ id: `drafts:${q.record.id}`, store: 'drafts', why: q.why, record: q.record, at: c.now });
       for (const d of changes.drafts || []) st('drafts').put(d);
@@ -412,8 +418,9 @@ export async function resolveWeight(seen, choice) {
   }));
 }
 /** Removes abandoned drafts; oldDrafts says which (gate G2, TECHNICAL_ARCHITECTURE §18). */
-export const pruneDrafts = () => atomic(true, ['drafts', 'sessions', 'entries'], (tx, all) => all(['drafts', 'sessions', 'entries'].map(s => tx.objectStore(s).getAll()), ([drafts, sessions, entries]) => {
-  const at = new Date(); for (const id of logging.oldDrafts({ drafts, sessions, entries }, { today: toKey(at), now: at.getTime() })) tx.objectStore('drafts').delete(id);
+const PRUNE_STORES = ['drafts', 'sessions', 'entries', 'routines', 'exercises'];
+export const pruneDrafts = () => atomic(true, PRUNE_STORES, (tx, all) => all(PRUNE_STORES.map(s => tx.objectStore(s).getAll()), lists => {
+  const at = new Date(), data = Object.fromEntries(PRUNE_STORES.map((s, i) => [s, lists[i]])); for (const id of logging.oldDrafts(data, { today: toKey(at), now: at.getTime() })) tx.objectStore('drafts').delete(id);
 }));
 
 /* ---------------- v1: read-only ---------------- */

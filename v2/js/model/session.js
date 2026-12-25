@@ -259,13 +259,17 @@ export function finishSession(data, { date, routineId, finished }, { today, now 
 /**
  * Ids of the drafts that can go (gate G2, §18). Age alone doesn't say a draft is abandoned: its day and its last change
  * must both be more than two weeks back, and nothing in it can still be wanted. It stays if a ✓ or an addition in it never
- * finished saving, or if its workout was started and isn't complete or finished. Anything unreadable stays too.
+ * finished saving, or if its workout was started and isn't complete or finished. It also stays unless that workout passes
+ * the same checks as any write to it (ids, shapes, every reference): damaged records can't say that a draft isn't wanted.
  */
-export function oldDrafts({ drafts, sessions, entries }, { today, now }) {
+export function oldDrafts({ drafts, sessions, entries, routines, exercises }, { today, now }) {
+  const known = new Set(sessions.map(s => s && s.id)), loose = entries.filter(e => !e || !known.has(e.sessionId)); // of no session at all
   const over = d => {
     const id = workoutId(d.date, d.routineId), mine = sessions.filter(s => s && (s.id === id || (s.date === d.date && s.routineId === d.routineId)));
-    if (!mine.length) return !entries.some(e => e && e.sessionId === id);
-    return mine.length === 1 && !validateRecord('sessions', mine[0]) && ['complete', 'finished'].includes(sessionStatus(mine[0], entries, { date: d.date, today }));
+    const own = entries.filter(e => e && e.sessionId === id), routine = routines.find(r => r && r.id === d.routineId);
+    const slots = new Set([...Object.keys(d.slots), ...((routine && Array.isArray(routine.slots) && routine.slots) || []).map(s => s && s.id)]);
+    if (loose.some(e => !e || slots.has(e.slotId)) || loggingProblems({ routines, exercises, sessions: mine, entries: own }).length) return false; // a loose one may be this workout's
+    return !mine.length || ['complete', 'finished'].includes(sessionStatus(mine[0], own, { date: d.date, today }));
   };
   return drafts.filter(d => !validateRecord('drafts', d) && d.date < addDays(today, -14) && d.updatedAt < now - 14 * 864e5
     && !Object.values(d.slots).some(s => s.pendingEntryId) && over(d)).map(d => d.id);

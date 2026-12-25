@@ -94,6 +94,34 @@ const tests = {
     const r = await saving, s = await stores(page), c = await show(page, TUE);
     return [r.ok && s.entries.length === 1 && s.drafts.length === 0 && dayOf(s, MON) === 'missed' && s.seqstate[0].pointer === p0 && c[1] === '22 Chest:planned today', { r: r.code || 'saved', c: c.slice(0, 2) }];
   },
+  async 'PR10-B1: midnight passes during the reads of the transaction that saves the entry, or of an undo'({ page, open }) {
+    // The date changes in the page as the n-th writing transaction starts this read: after it was created, before it decides.
+    const flip = (p, index, n) => p.evaluate(([index, n, t]) => { const get = IDBIndex.prototype.getAll, seen = new Set(); window.flipped = 0;
+      IDBIndex.prototype.getAll = function (...a) { const tx = this.objectStore.transaction; if (tx.mode === 'readwrite') { seen.add(tx); if (this.name === index && seen.size === n && !window.flipped) { const D = Date; window.flipped = 1; window.Date = class extends D { constructor(...x) { x.length ? super(...x) : super(t); } static now() { return t; } }; } } return get.apply(this, a); }; }, [index, n, new Date(`${TUE}T00:00:01`).getTime()]);
+    const out = {};
+    for (const [name, index, n] of [['✓', 'by_session', 2], ['✓', 'by_date', 2], ['undo', 'by_session', 1]]) {
+      const p = Object.keys(out).length ? await open('2026-12-16', true) : page; await show(p, MON); if (name === 'undo') await call(p, 'completeSlot', tapOf(CHEST, MON)); const a = await stores(p); await flip(p, index, n);
+      const r = name === 'undo' ? await call(p, 'undoEntry', { date: MON, routineId: CHEST.id, seen: a.entries[0] }) : await call(p, 'completeSlot', tapOf(CHEST, MON)), b = await stores(p);
+      out[`${name} ${index}`] = [r.code || 'saved', await p.evaluate(() => window.flipped), dayOf(b, MON), b.seqstate[0].pointer - a.seqstate[0].pointer, b.entries.length, b.seqstate[0].lastRolloverDate === MON];
+    }
+    return [same(Object.values(out), [['saved', 1, 'missed', 0, 1, true], ['saved', 1, 'missed', 0, 1, true], ['saved', 1, 'partial', 1, 1, true]]), out];
+  },
+  async 'PR10-B1: a damaged settlement marker isn\'t trusted: nothing is logged on a past day'({ page }) {
+    await show(page, MON); await page.clock.setFixedTime(new Date(`${TUE}T12:00:00`)); const seq = (await stores(page)).seqstate[0], out = [];
+    for (const bad of [{ lastRolloverDate: '2026-99-99' }, { lastRolloverDate: 'x' }, { lastRolloverDate: '2026-12-31', deleted: true }, { lastRolloverDate: '2026-12-31', rev: 0 }]) { await put(page, 'seqstate', { ...seq, ...bad }); const r = await call(page, 'completeSlot', tapOf(CHEST, MON)), s = await stores(page); out.push([r.code, s.entries.length, s.sessions.length]); }
+    await put(page, 'seqstate', seq); const ok = await call(page, 'completeSlot', tapOf(CHEST, MON)); return [out.every(x => same(x, ['damaged', 0, 0])) && ok.ok, { out }];
+  },
+  async 'PR10-B2: opening the app keeps the draft of a damaged workout and removes an unrelated abandoned one'({ page, open }) {
+    const out = {};
+    for (const kind of ['sound', 'weight', 'session id']) {
+      const p = kind === 'sound' ? page : await open('2026-12-16', true), bonus = CHEST.slots.findIndex(s => !s.required); await show(p, MON); await logAll(p, CHEST, MON);
+      await call(p, 'saveDraft', tapOf(CHEST, MON, bonus)); await call(p, 'saveDraft', tapOf(ARMS, '2026-12-20')); await show(p, TUE); const s = await stores(p);
+      if (kind === 'weight') await put(p, 'entries', { ...s.entries[0], weight: '50' });
+      if (kind === 'session id') await inApp(p, `async (db, [old, entries]) => { const id = crypto.randomUUID(), tx = (await db.openV2()).transaction(['sessions', 'entries'], 'readwrite'); tx.objectStore('sessions').delete(old.id); tx.objectStore('sessions').put({ ...old, id }); for (const e of entries) tx.objectStore('entries').put({ ...e, sessionId: id }); await new Promise(r => { tx.oncomplete = r; }); }`, [s.sessions[0], s.entries]);
+      await show(p, '2027-02-20'); await p.waitForFunction(async () => { const db = await import(new URL('js/db.js', location.href).href); return (await db.exportV2()).stores.drafts.length < 2; }); out[kind] = (await stores(p)).drafts.map(d => d.id);
+    }
+    return [same(out, { sound: [], weight: [`${MON}:${CHEST.id}`], 'session id': [`${MON}:${CHEST.id}`] }), out];
+  },
   async 'G1: if past days can\'t be settled, nothing is logged on them; today still can be'({ page }) {
     await show(page, MON); await call(page, 'completeSlot', tapOf(CHEST, MON)); const e = (await stores(page)).entries[0]; await put(page, 'entries', { ...e, slotId: ARMS.slots[0].id }); await page.clock.setFixedTime(new Date('2026-12-23T12:00:00'));
     const before = await stores(page), r = await call(page, 'completeSlot', tapOf(ARMS, TUE)), a = await stores(page), today = await call(page, 'completeSlot', tapOf(ARMS, '2026-12-23')), b = await stores(page);

@@ -639,10 +639,12 @@ Following the owner + GPT walkthrough (PRODUCT_DECISIONS), the two Phase 3 gates
 
 | Gate | What the code does |
 |---|---|
-| **G1** | The transaction that would write a session or an entry reads the schedule and the date itself. If the workout's day has passed and isn't settled, it writes nothing. `db.js` then runs the rollover and tries the same action again. This covers ✓, Add another, Correct, Undo and Finish, and there's no way to log around it. If the rollover can't run, the action is refused with that reason. |
-| **G1, at midnight** | What was saved before midnight counts for that day. A ✓ whose entry is saved after midnight is a later entry: if nothing else was logged, the day is `missed`, the entry is kept on its date, and the rotation holds. |
+| **G1** | The transaction that would write a session or an entry reads the schedule too, and decides at one point (below). If the workout's day has passed and isn't settled, it writes nothing. `db.js` then runs the rollover and tries the same action again. This covers ✓, Add another, Correct, Undo and Finish, and there's no way to log around it. If the rollover can't run, the action is refused with that reason. |
+| **G1, the decision boundary** (PR #10, B1) | The clock is read **after every asynchronous read has finished**, in the same synchronous step that computes the change, checks the gate and issues the writes. A transaction can be created before midnight, wait for another tab or its own reads, and decide after it: the later date is the one that counts. If midnight passes after that step, the action was decided before midnight and belongs to that day. No rollover can run in between, because the transaction holds the schedule until it ends. |
+| **G1, the settlement marker** (PR #10, B1) | `lastRolloverDate` is trusted only from one valid, undeleted `SeqState` with the fixed id. Otherwise the day counts as unsettled, and the rollover refuses with what's wrong. |
+| **G1, at midnight** | What was decided before midnight counts for that day. A ✓ whose entry is decided after midnight is a later entry: if nothing else was logged, the day is `missed`, the entry is kept on its date, and the rotation holds. |
 | **G1, damaged days** | Today can still be logged when an earlier day can't be settled: today's entries don't decide what an earlier day becomes. |
-| **G2** | A draft goes only if its day **and** its last change are more than 14 days back, no ✓ or addition in it is unfinished, and its workout was never started, or is complete or finished. Unreadable or damaged records keep it. |
+| **G2** | A draft goes only if its day **and** its last change are more than 14 days back, no ✓ or addition in it is unfinished, and its workout was never started, or is complete or finished. **The workout must also pass the same checks as any write to it** (session id, shapes, every reference to its slots, exercises and corrections), read in the same transaction. If it doesn't, or an entry of no session at all could be its, the draft stays (PR #10, B2). Drafts of other workouts aren't affected. |
 
 **Points settled while building**
 
