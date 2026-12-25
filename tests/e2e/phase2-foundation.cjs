@@ -4,7 +4,7 @@ const target = require('./lib/target.cjs');
 const fs = require('fs');
 const path = require('path');
 const BASE = process.env.LB_URL || 'http://127.0.0.1:8765/';
-const V2 = BASE + 'v2/';
+const V2 = BASE + 'v2/#settings'; // the screen that shows and replaces this device's data
 const OUT = process.env.LB_OUT || path.join(__dirname, '..', 'probe', 'out', 'phase2');
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -45,7 +45,7 @@ const appReady = p => p.waitForFunction(() => { const a = document.getElementByI
 // Wait for the DOM, not 'load': Netlify injects a toolbar into deploy previews whose third-party
 // requests can hold back 'load' indefinitely. Readiness is the app rendering (appReady).
 const NAV = { waitUntil: 'domcontentloaded' };
-const gotoV2 = async (p, url = V2) => { await p.goto(url, NAV); await appReady(p); };
+const gotoV2 = async (p, url = V2) => { await (p.url() === url ? p.reload(NAV) : p.goto(url, NAV)); await appReady(p); };
 // /v2/ with no v2 data shows either the empty screen or (if v1 data exists) a migration preview
 const shellShown = page => page.locator('#app >> text=/No LiftBuddy data on this device|Migration preview/').first().waitFor({ timeout: 10000 }).then(() => true, () => false);
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.webp': 'image/webp' };
@@ -178,6 +178,7 @@ async function chooseAllConflicts(page) {
     await page.goto(BASE + 'manifest.json'); await seedV1(page, { ...f.kv, 'liftbuddy:routines': JSON.stringify(r) });
     await gotoV2(page); await chooseAllConflicts(page); await page.click('#commit'); await settle(page);
     const xss = await page.evaluate(() => window.__xss === 1);
+    await page.click('#nav a[href="#library"]'); await settle(page);
     const shown = await page.locator(`text=${evil}`).first().isVisible().catch(() => false);
     log('hostile names are escaped, not executed', !xss && shown, { xss, shown });
     await ctx.close();

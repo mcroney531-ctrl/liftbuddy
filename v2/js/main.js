@@ -1,17 +1,22 @@
-// LiftBuddy v2 — Phase 2 foundation shell.
-// Not the v2 app yet: a debug/migration screen that proves the data layer on the
-// phone (IMPLEMENTATION_ROADMAP Phase 2). Week/Day are built in Phase 3.
-import { openV2, inspectV2, loadAll, readV1, parseV1Backup, writeScratch, readScratch, commitMigration, exportV2, exportV2Raw, clearIfMatches, parseV2Backup, importV2, ensureDevice, setFence, setOnBlocked, DbError } from './db.js';
+// LiftBuddy v2: boot, the writer fence, first-run migration, and drawing the app's screens (ui/screens.js).
+import { openV2, inspectV2, loadAll, loadWeek, loadDay, rolloverNow, pruneDrafts, readV1, parseV1Backup, writeScratch, readScratch, commitMigration, exportV2, exportV2Raw, clearIfMatches, parseV2Backup, importV2, ensureDevice, setFence, setOnBlocked, DbError } from './db.js';
 import { browserFence } from './fence-env.js';
 import { migrateV1 } from './migrate/v1-to-v2.js';
-import { toKey } from './model/dates.js';
+import { toKey, isDateKey } from './model/dates.js';
+import { weekFrom } from './model/week.js';
+import { recall } from './model/carryover.js';
 import { html, raw } from './ui/html.js';
+import * as ui from './ui/screens.js';
 
 const app = document.getElementById('app');
 const BUILD = document.querySelector('meta[name="lb-build"]')?.content || 'dev';
-const show = h => { app.innerHTML = String(h); };
+const setupTop = document.getElementById('top').innerHTML;
+// Setup, safe mode and other states without a screen of their own. A screen that's still loading must not draw over them.
+const show = h => { screen = null; drawing++; frame('setup', setupTop, ''); app.innerHTML = String(h); };
+function frame(view, top, nav) { document.body.dataset.view = view; $('top').innerHTML = String(top); $('nav').innerHTML = String(nav); }
 const fmtW = w => (w === null || w === undefined ? '—' : `${w} lb`);
 const $ = id => document.getElementById(id);
+let screen = null, drawing = 0; // the options of the app screen that's showing (null = none), and a count of draws
 
 /* ---------- durability: visible errors, never a blank page (§8 rules 7, 8) ---------- */
 function errorCard(title, detail) {
@@ -73,6 +78,9 @@ async function readOnly(state, detail) {
   try { drawn = (await inspectV2()).state === 'migrated' && still() && await renderData({ notice, still }); } catch {} // no readable data here: the notice alone
   if (!still()) return;
   if (!drawn) show(notice);
+  wireNotice();
+}
+function wireNotice() {
   if ($('reloadBtn')) $('reloadBtn').onclick = () => location.reload();
   if ($('rawV2')) $('rawV2').onclick = () => recoveryV2().catch(err => errorCard('Could not read v2 data', err.message));
   if ($('rawV1')) $('rawV1').onclick = () => recoveryV1().catch(err => errorCard('Could not read v1 data', err.message));
@@ -87,7 +95,7 @@ async function boot() {
     if (e.kind === 'not-writer') return; // this tab was asked to stop meanwhile; its notice is already showing
     return safeMode(e.kind === 'upgrade' ? 'your data couldn\'t be updated for this version' : e.kind === 'unsupported' ? 'this data needs a newer version' : 'v2 storage couldn\'t be opened', e);
   }
-  if (st.state === 'migrated') return renderData();
+  if (st.state === 'migrated') { await settleDays(); pruneDrafts().catch(() => {}); return renderData(); } // an abandoned draft can go next time
   if (st.state === 'unsupported') return safeMode('this data needs a newer version', new Error('This device\'s data was saved by a newer version of LiftBuddy. Reload to update'));
   if (st.state === 'inconsistent' && st.counts.meta) return safeMode('the v2 migration record is damaged', new Error(st.problems.join('; ')));
   if (st.state === 'inconsistent') return safeMode('v2 storage holds records but no migration record',
@@ -173,7 +181,7 @@ function renderEmpty() {
     const f = r.files[0]; r.value = ''; if (!f) return;
     try { await importV2(parseV2Backup(await f.text())); }
     catch (e) { return errorCard('Nothing was restored', e.message); }
-    try { await renderData(); }
+    try { await settleDays(); await renderData(); }
     catch (e) { errorCard('The backup was restored, but this screen failed to draw', e.message + '. Reload to see your data.'); }
   };
 }
@@ -225,7 +233,7 @@ function renderPreview(m) {
         <input type="radio" name="c-${c.exerciseId}" data-ex="${c.exerciseId}" value="${o.id}" ${c.chosen === o.id ? raw('checked') : ''}>
         <span>${fmtW(o.weight)}<span class="sub"> · ${o.sourceKind === 'weights' ? 'saved weight' : 'last session'} · ${o.sourceKey}</span></span></label>`)}</fieldset>`)}</div>` : ''}
     <details class="card" id="routinePreview"><summary><b>Routines as they'll be created</b></summary>
-      ${routinesView(m.records.routines, new Map(m.records.exercises.map(e => [e.id, e])), new Map())}</details>
+      ${routinesView(m.records.routines, new Map(m.records.exercises.map(e => [e.id, e])), () => '—')}</details>
     <div class="card"><b>Will create</b><div class="sub">${Object.entries(m.report.counts).filter(([, v]) => v).map(([k, v]) => `${v} ${k}`).join(' · ')}</div>
       ${m.notes.length ? html`<details><summary>${m.notes.length} notes</summary><ul>${m.notes.map(n => html`<li>${n}</li>`)}</ul></details>` : ''}</div>
     <div class="card actions">
@@ -256,41 +264,66 @@ async function commitClicked() {
     return;
   }
   preview = null; committed = true;
-  try { await renderData(); }
+  try { await settleDays(); await renderData(); }
   catch (e) { errorCard('The migration was saved, but this screen failed to draw', e.message + '. Reload to see your data.'); }
 }
 
-/* ---------- migrated data view ---------- */
-function routinesView(routines, ex, carry) {
-  return routines.map(r => html`<div class="card"><b>${r.name}</b>${r.slots.map(s => html`<div class="slot ${s.required ? '' : 'opt'}">
-    <div class="slot-label">${s.num ? `${s.num} · ` : ''}${s.label}${s.required ? '' : ' (optional)'}</div>
-    ${s.exerciseIds.map(id => { const e = ex.get(id); const w = carry.get(id); return html`<div class="ex"><span>${e ? e.name : 'Missing exercise'}</span><span class="w">${w ? fmtW(w.weight) : '—'}</span></div>`; })}</div>`)}</div>`);
+/* ---------- the app's screens ---------- */
+const { routinesView } = ui;
+// Settles past days (SCHEDULING_SPEC §5.1). If they can't be, Week and the logging gate (G1) both say so.
+async function settleDays() {
+  try { await rolloverNow(); } catch (e) { if (e.kind !== 'not-writer' && e.kind !== 'damaged' && e.code !== 'damaged') errorCard('The schedule couldn\'t be updated', e.message); }
 }
-async function renderData({ notice = '', still = () => true } = {}) { // `notice` = read-only: nothing that writes is offered
-  const { meta, data, invalid } = await loadAll();
-  if (!still()) return false;
+async function build(route, readOnly) {
+  if (route.name === 'week') {
+    try { return ui.weekScreen(await loadWeek(isDateKey(route.date) ? route.date : undefined)); }
+    catch (e) { if (e.kind !== 'damaged') throw e; return { title: 'Week', tab: 'week', top: setupTop, body: html`${ui.trouble('The saved schedule has a problem', e.message + '\nNothing was changed.')}<a class="btn" href="#settings">Settings and backup</a>` }; }
+  }
+  if (route.name === 'day') {
+    try { return ui.dayScreen(await loadDay(route.date, route.routineId)); } catch (e) { if (!e.code && !(e instanceof TypeError)) throw e; return ui.dayTrouble(isDateKey(route.date) ? route.date : '', e); }
+  }
+  if (route.name === 'history') return ui.historyScreen();
+  const all = await loadAll(), { data } = all;
   data.routines.sort((a, b) => a.order - b.order); data.sequences.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-  const ex = new Map(data.exercises.map(e => [e.id, e]));
-  const carry = new Map(data.importedWeights.filter(w => w.selectedForCarryover).map(w => [w.exerciseId, w]));
-  const routineName = new Map(data.routines.map(r => [r.id, r.name]));
-  const stepName = s => s === 'rest' ? 'Rest' : s === 'none' ? 'Open' : routineName.get(s) || 'Deleted';
-  const at = meta && meta.migratedFrom && Number.isFinite(meta.migratedFrom.at) ? new Date(meta.migratedFrom.at).toLocaleString() : 'unknown date';
-  show(html`${notice}
-    <div class="card"><b>v2 data on this device</b>
-      <div class="sub">Migrated from ${(meta && meta.source) || 'v1'} on ${at} · schema v${meta ? meta.schemaVersion : '?'}</div>
-      <div class="sub">${Object.entries(data).map(([k, v]) => `${v.length} ${k}`).join(' · ')}</div></div>
-    ${invalid.length ? html`<div class="card error"><b>${invalid.length} invalid record(s) set aside</b><ul>${invalid.map(q => html`<li>${q.store}: ${q.why}</li>`)}</ul></div>` : ''}
-    ${routinesView(data.routines, ex, carry)}
-    ${data.sequences.map(s => html`<div class="card"><b>Sequence: ${s.name}</b><div class="sub">${s.steps.map(stepName).join(' → ')}</div></div>`)}
-    <div class="card actions"><button class="btn" id="dlV2">⬇ Download v2 backup</button>
-      ${notice ? '' : html`<button class="btn danger" id="reset">Replace with another v1 backup…</button>`}</div>
-    <div id="replaceStep"></div>`);
-  $('dlV2').onclick = async () => {
+  return route.name === 'plan' ? ui.planScreen(data) : route.name === 'library' ? ui.libraryScreen(data, recall(data)) : ui.settingsScreen(all, readOnly);
+}
+// `notice` = read-only: nothing that writes is offered. @returns false if `still()` says it's no longer wanted.
+async function renderData(opts = {}) {
+  const { notice = '', still = () => true } = opts, my = ++drawing, route = ui.parseRoute(location.hash), was = document.body.dataset.at, focus = document.activeElement && document.activeElement.id;
+  screen = opts;
+  let v; try { v = await build(route, !!notice); } catch (e) { if (my === drawing) screen = null; throw e; }
+  if (!still()) return false;
+  if (my !== drawing) return true; // a newer draw has it
+  frame(route.name, v.top, ui.nav(v.tab)); app.innerHTML = String(html`${notice}${v.body}`);
+  document.title = `${v.title} · LiftBuddy`; document.body.dataset.at = location.hash;
+  if (was !== location.hash) window.scrollTo(0, 0); else if (focus && $(focus)) $(focus).focus({ preventScroll: true });
+  wireNotice();
+  document.querySelectorAll('[data-week]').forEach(b => { b.onclick = () => goWeek(b.dataset.week, b.id); });
+  if ($('dlV2')) $('dlV2').onclick = async () => {
     try { download(`liftbuddy-v2-backup-${stamp()}.json`, await exportV2()); } catch (e) { errorCard('Backup failed, nothing was downloaded', e.message); }
   };
-  if (!notice) $('reset').onclick = startReplace;
+  if ($('reset')) $('reset').onclick = startReplace;
   return true;
 }
+const redraw = () => (screen ? renderData(screen).catch(e => errorCard('This screen failed to draw', e.message)) : null);
+// Other weeks replace the address instead of adding to it, so Back leaves Week in one step. This week has no date in it,
+// so it's still this week after midnight.
+async function goWeek(date, id) {
+  const today = toKey(new Date()); history.replaceState(null, '', !date || weekFrom(date, today) === weekFrom(null, today) ? '#week' : `#week/${date}`);
+  await redraw(); if ($(id)) $(id).focus({ preventScroll: true });
+}
+window.addEventListener('hashchange', redraw);
+
+// The day can change while the app is open or in the background: settle and redraw at midnight and whenever it's back in view.
+let midnight = 0;
+async function refresh() {
+  clearTimeout(midnight);
+  const n = new Date(); midnight = setTimeout(refresh, new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1, 0, 0, 1) - n);
+  if (!screen) return;
+  if (fence.isWriter()) await settleDays();
+  if (['week', 'day'].includes(ui.parseRoute(location.hash).name)) await redraw(); // the others don't show dates, and Settings may be waiting for a file
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(); });
 
 // Replacing deletes v2 data, so a started download isn't enough: the owner picks the backup file
 // they just saved, and it must parse and match this device's data exactly before anything is deleted.
@@ -353,3 +386,4 @@ setOnBlocked(() => show(html`<div class="card error" role="alert" id="blocked"><
 const fence = browserFence({ build: BUILD, onState: fenceState });
 setFence(fence);
 fence.start();
+refresh();

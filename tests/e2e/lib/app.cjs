@@ -16,7 +16,7 @@ async function site() {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   return { url: `http://127.0.0.1:${server.address().port}/v2/`, stop: () => { server.closeAllConnections(); return new Promise(r => server.close(r)); } };
 }
-const ready = async page => { await page.waitForFunction(() => document.getElementById('saving')?.dataset.state === 'writer', null, { timeout: 15000 }); await page.locator('text=/v2 data on this device|No LiftBuddy data/').first().waitFor({ timeout: 8000 }); };
+const ready = async page => { await page.waitForFunction(() => document.getElementById('saving')?.dataset.state === 'writer', null, { timeout: 15000 }); await page.locator('body:not([data-view=setup]), #importFile').first().waitFor({ state: 'attached', timeout: 8000 }); };
 // f(db, arg, { sched, attempt }) runs in the page
 const inApp = (page, f, arg) => page.evaluate(`(async arg => { const at = p => import(new URL(p, location.href).href), db = await at('js/db.js'), sched = await at('js/model/schedule.js');
   const attempt = async f => { try { await f(); return 'saved'; } catch (e) { return e.code || e.kind || String(e); } }; return (${f})(db, arg, { sched, attempt }); })(${JSON.stringify(arg ?? null)})`);

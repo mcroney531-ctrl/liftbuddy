@@ -6,18 +6,21 @@
 <meta name="theme-color" content="#102963">
 <meta name="robots" content="noindex">
 <meta name="lb-build" content="dev">
-<title>LiftBuddy v2 (foundation preview)</title>
+<title>LiftBuddy</title>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="../icon-192.png">
+<link rel="stylesheet" href="css/tokens.css">
 <link rel="stylesheet" href="css/app.css">
 </head>
-<body>
-<header class="top"><div class="brand">LiftBuddy <span>v2 foundation</span></div><div class="build">build <span id="build"></span> · <span id="saving">saving off</span></div></header>
+<body data-view="setup">
+<header class="top" id="top"><div class="bar"><div class="brand">LiftBuddy</div></div></header>
 <main>
   <div id="update" class="card update" role="status" hidden><b>Update ready</b><div class="sub">A new version has been downloaded. It won't switch until you choose.</div><button class="btn primary" id="updateBtn">Reload to update</button></div>
   <div id="errors"></div>
   <div id="app"><div class="card">Loading…</div></div>
 </main>
+<footer id="about">build <span id="build"></span> · <span id="saving">saving off</span></footer>
+<nav id="nav" aria-label="Main"></nav>
 <noscript><div class="card error">LiftBuddy needs JavaScript.</div></noscript>
 <script type="module" src="js/main.js"></script>
 </body>

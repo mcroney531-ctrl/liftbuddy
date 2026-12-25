@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import * as S from '../../v2/js/model/session.js';
 import { rollover } from '../../v2/js/model/schedule.js';
 import { NS, uuidv5Sync } from '../../v2/js/model/ids.js';
-import { make, done, go, run, ctx, apply, last, entry, view, slotOf, refused, migrated, freeze, id, X, PUSH, UPPER, s1, s2, s3, D, TODAY } from './lib/logbook.js';
+import { make, done, go, run, ctx, apply, last, entry, view, slotOf, refused, migrated, freeze, id, X, PUSH, UPPER, s1, s2, s3, u1, D, TODAY } from './lib/logbook.js';
 import * as sched from './lib/sched.js';
 
 const eq = assert.equal, same = assert.deepEqual;
@@ -165,8 +165,48 @@ test('an unreadable draft is copied aside and doesn\'t block logging', () => {
   const bad = { id: `${TODAY}:${PUSH}`, date: TODAY, routineId: PUSH, slots: 'x', updatedAt: 1 }, d = { ...make(), drafts: [bad] }; eq(view(d, 20, PUSH).staleDraft, true);
   const p = S.prepareEntry(d, tap(s1, X.bench, 135, { seen: null }), ctx()); same(p.changes.quarantine[0].record, bad); same(done(d, 20, PUSH, s1, X.bench, 135).drafts, []);
 });
-test('drafts older than two weeks are cleaned up; entries they held stay', () => {
-  const drafts = [5, 6, 20, 30].map(n => ({ id: `${D(n)}:${PUSH}`, date: D(n), routineId: PUSH, slots: {}, updatedAt: 1 })); same(S.oldDrafts([...drafts, { id: 'x' }], TODAY), [drafts[0].id]);
+test('G2: only drafts nobody can still want are cleaned up, whatever their date', () => {
+  const now = 1e12, long = now - 15 * 864e5, draft = (n, slot = {}, updatedAt = long) => ({ id: `${D(n)}:${PUSH}`, date: D(n), routineId: PUSH, slots: { [s1]: { exerciseId: X.bench, weight: 50, ...slot } }, updatedAt });
+  const gone = (drafts, d = make()) => S.oldDrafts({ ...d, drafts }, { today: TODAY, now });
+  same(gone([draft(5), draft(6), draft(20), draft(30), { id: 'x' }]), [draft(5).id]); // only browsed, and more than 14 days back
+  same(gone([draft(1, { pendingEntryId: id('e', 1) })]), []); // a ✓ or an addition that never finished saving
+  same(gone([draft(1, {}, now - 13 * 864e5)]), []); // an old day, being filled in now
+  const partial = done(make(), 1, PUSH, s1, X.bench, 50), typed = { ...draft(1), slots: { [s2]: { exerciseId: X.fly, weight: 30 } } }; same(gone([typed], partial), []); // started, not finished
+  const full = done(partial, 1, PUSH, s2, X.fly, 30), bonus = { ...draft(1), slots: { [s3]: { exerciseId: X.dip } } }; same(gone([bonus], full), [bonus.id]);
+  same(gone([typed], go(partial, 'finishSession', { ...on(1), finished: true })), [typed.id]);
+  const undone = go(partial, 'undoEntry', { ...on(1), seen: entry(partial, s1) }); same(gone([draft(1)], undone), []); // Undo put its values there
+  same(gone([typed], { ...partial, sessions: [] }), []); same(gone([typed], { ...full, sessions: full.sessions.map(s => ({ ...s, routineSnapshot: {} })) }), []); // damaged: nothing goes
+});
+test('PR10-B2: a damaged workout keeps its draft, whatever is wrong with it; unrelated abandoned drafts still go', () => {
+  const now = 1e12, draft = (n, r, slots) => ({ id: `${D(n)}:${r}`, date: D(n), routineId: r, slots, updatedAt: 1 });
+  const mine = draft(1, PUSH, { [s3]: { exerciseId: X.dip, weight: 5 } }), other = draft(2, UPPER, { [u1]: { exerciseId: X.bench, weight: 5 } });
+  const full = done(done(make(), 1, PUSH, s1, X.bench, 50), 1, PUSH, s2, X.fly, 30), gone = d => S.oldDrafts({ ...d, drafts: [mine, other] }, { today: TODAY, now });
+  same(gone(full), [mine.id, other.id]);
+  const first = f => ({ ...full, entries: full.entries.map((e, i) => (i ? e : f(e))) }), session = f => ({ ...full, sessions: full.sessions.map(f) }), wrong = id('9', 9);
+  const damage = {
+    'weight is text': first(e => ({ ...e, weight: '50' })), 'entry id': first(e => ({ ...e, id: 'x' })), 'no completedAt': first(({ completedAt: _, ...e }) => e), 'slot': first(e => ({ ...e, slotId: wrong })),
+    'exercise of another slot': first(e => ({ ...e, exerciseId: X.dip })), 'exercise is gone': { ...full, exercises: full.exercises.filter(x => x.id !== X.fly) }, 'lineage': first(e => ({ ...e, correctedFrom: wrong })),
+    'entry of no session': first(e => ({ ...e, sessionId: wrong })), 'entry without a session id': first(({ sessionId: _, ...e }) => e), 'a stray extra entry': { ...full, entries: [...full.entries, { ...full.entries[0], id: wrong, weight: '50' }] },
+    'an extra entry of no session': { ...full, entries: [...full.entries, { ...full.entries[0], id: wrong, sessionId: wrong }] }, 'every link is lost': { ...full, sessions: [], entries: full.entries.map(e => ({ ...e, sessionId: wrong })) },
+    'wrong session id': { ...session(s => ({ ...s, id: wrong })), entries: full.entries.map(e => ({ ...e, sessionId: wrong })) }, 'session date': session(s => ({ ...s, date: 'x' })), 'session of another routine': session(s => ({ ...s, routineId: UPPER })),
+    'two sessions': { ...full, sessions: [...full.sessions, { ...full.sessions[0], id: wrong }] }, 'session is gone': { ...full, sessions: [] }, 'deleted session': session(s => ({ ...s, deleted: true })), 'routine is gone': { ...full, routines: full.routines.filter(r => r.id !== PUSH) },
+  };
+  for (const [what, d] of Object.entries(damage)) same(gone(d), [other.id], what);
+});
+test('PR10-B2: an unstarted draft stays if its routine or exercise is missing or malformed; ordinary edits don\'t keep it', () => {
+  const now = 1e12, draft = (n, r, slot, exerciseId) => ({ id: `${D(n)}:${r}`, date: D(n), routineId: r, slots: { [slot]: { exerciseId, weight: 5 } }, updatedAt: 1 });
+  const mine = draft(1, PUSH, s2, X.fly), other = draft(2, UPPER, u1, X.bench), gone = d => S.oldDrafts({ ...d, drafts: [mine, other] }, { today: TODAY, now }), d0 = make();
+  const push = f => ({ ...d0, routines: d0.routines.map(r => (r.id === PUSH ? f(r) : r)) }), fly = f => ({ ...d0, exercises: d0.exercises.map(e => (e.id === X.fly ? f(e) : e)) }), slots = f => push(r => ({ ...r, slots: f(r.slots) }));
+  const without = slots(l => l.map(s => ({ ...s, exerciseIds: s.exerciseIds.filter(e => e !== X.fly) })));
+  const damage = {
+    'routine is missing': { ...d0, routines: d0.routines.filter(r => r.id !== PUSH) }, 'exercise is missing': { ...d0, exercises: d0.exercises.filter(e => e.id !== X.fly) },
+    'exercise is missing and the routine no longer lists it': { ...without, exercises: d0.exercises.filter(e => e.id !== X.fly) }, 'another exercise of the routine is missing': { ...d0, exercises: d0.exercises.filter(e => e.id !== X.dip) },
+    'routine has no slots list': push(({ slots: _, ...r }) => r), 'a slot is null': slots(l => [null, ...l]), 'routine name': push(r => ({ ...r, name: 5 })), 'exercise name': fly(e => ({ ...e, name: '' })), 'exercise malformed, not listed': { ...without, exercises: fly(e => ({ ...e, archived: 'no' })).exercises },
+    'two routines with one id': { ...d0, routines: [...d0.routines, d0.routines[0]] },
+  };
+  for (const [what, d] of Object.entries(damage)) same(gone(d), [other.id], what);
+  const edits = { nothing: d0, 'slot removed': slots(l => l.filter(s => s.id !== s2)), 'choice removed': without, 'all slots removed': slots(() => []), 'routine renamed and archived': push(r => ({ ...r, name: 'New', archived: true })), 'routine deleted in the app': push(r => ({ ...r, deleted: true })), 'exercise archived': fly(e => ({ ...e, archived: true })), 'exercise deleted in the app': fly(e => ({ ...e, deleted: true })) };
+  for (const [what, d] of Object.entries(edits)) same(gone(d), [mine.id, other.id], what);
 });
 test('the scheduling engine and the status agree on done and partial', () => {
   for (const n of [0, 1, 2, 3]) { let d = sched.make(); const r = d.routines[0], args = i => ({ date: sched.MON, routineId: r.id, slotId: r.slots[i].id, exerciseId: r.slots[i].exerciseIds[0], weight: 5, entryId: id('e', 910000 + i) });

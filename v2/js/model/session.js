@@ -10,6 +10,7 @@
 import { isDateKey, addDays } from './dates.js';
 import { isUuid, uuidv5Sync, NS } from './ids.js';
 import { validateRecord } from './validate.js';
+import { validateDataset } from './dataset.js';
 import { loggingProblems } from './schedule.js';
 import { recall } from './carryover.js';
 
@@ -256,5 +257,27 @@ export function finishSession(data, { date, routineId, finished }, { today, now 
   return result(w, { ...rest, ...(finished ? { finishedAt: now } : {}), updatedAt: now }, [], {}, {});
 }
 
-/** Ids of drafts more than two weeks old (§5.1). Not to be used at boot before gate G2 is met (§18): age alone doesn't say a draft is abandoned. */
-export const oldDrafts = (drafts, today) => drafts.filter(d => !validateRecord('drafts', d) && d.date < addDays(today, -14)).map(d => d.id);
+/**
+ * Ids of the drafts that can go (gate G2, §18). Age alone doesn't say a draft is abandoned: its day and its last change
+ * must both be more than two weeks back, and nothing in it can still be wanted. It stays if a ✓ or an addition in it never
+ * finished saving, or if its workout was started and isn't complete or finished. It also stays unless that workout passes
+ * the same checks as any write to it (ids, shapes, every reference): damaged records can't say that a draft isn't wanted.
+ * The same goes for its routine and exercises, started or not. The app only ever archives them or marks them deleted, so one
+ * that's missing or malformed is damage. A slot or a choice the routine no longer has is an ordinary edit, and keeps nothing.
+ */
+export function oldDrafts({ drafts, sessions, entries, routines, exercises }, { today, now }) {
+  const known = new Set(sessions.map(s => s && s.id)), loose = entries.filter(e => !e || !known.has(e.sessionId)); // of no session at all
+  const broken = new Set(), has = (store, list, id) => list.some(r => r && r.id === id) && !broken.has(`${store}:${id}`);
+  validateDataset({ routines, exercises }, { onProblem: (store, id) => broken.add(`${store}:${id}`) });
+  const intact = d => has('routines', routines, d.routineId) && Object.values(d.slots).every(s => has('exercises', exercises, s.exerciseId));
+  const over = d => {
+    if (!intact(d)) return false;
+    const id = workoutId(d.date, d.routineId), mine = sessions.filter(s => s && (s.id === id || (s.date === d.date && s.routineId === d.routineId)));
+    const own = entries.filter(e => e && e.sessionId === id), routine = routines.find(r => r && r.id === d.routineId);
+    const slots = new Set([...Object.keys(d.slots), ...routine.slots.map(s => s.id)]);
+    if (loose.some(e => !e || slots.has(e.slotId)) || loggingProblems({ routines, exercises, sessions: mine, entries: own }).length) return false; // a loose one may be this workout's
+    return !mine.length || ['complete', 'finished'].includes(sessionStatus(mine[0], own, { date: d.date, today }));
+  };
+  return drafts.filter(d => !validateRecord('drafts', d) && d.date < addDays(today, -14) && d.updatedAt < now - 14 * 864e5
+    && !Object.values(d.slots).some(s => s.pendingEntryId) && over(d)).map(d => d.id);
+}
