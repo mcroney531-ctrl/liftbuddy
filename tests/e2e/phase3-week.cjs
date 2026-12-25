@@ -122,6 +122,16 @@ const tests = {
     }
     return [same(out, { sound: [], weight: [`${MON}:${CHEST.id}`], 'session id': [`${MON}:${CHEST.id}`] }), out];
   },
+  async 'PR10-B2: an unstarted draft whose routine or exercise is missing stays; after an ordinary edit it goes, like an unrelated one'({ page, open }) {
+    const out = {}, own = CHEST.slots.findIndex(s => s.exerciseIds.some(e => !ARMS.slots.some(a => a.exerciseIds.includes(e)))), exerciseId = CHEST.slots[own].exerciseIds.find(e => !ARMS.slots.some(a => a.exerciseIds.includes(e)));
+    const remove = (p, store, id) => inApp(p, `async (db, [store, id]) => { const tx = (await db.openV2()).transaction(store, 'readwrite'); tx.objectStore(store).delete(id); await new Promise(r => { tx.oncomplete = r; }); }`, [store, id]);
+    for (const kind of ['routine', 'exercise', 'edit']) {
+      const p = kind === 'routine' ? page : await open('2026-12-16', true); await show(p, MON); await call(p, 'saveDraft', tapOf(CHEST, MON, own, { exerciseId })); await call(p, 'saveDraft', tapOf(ARMS, MON));
+      if (kind === 'edit') await put(p, 'routines', { ...CHEST, slots: CHEST.slots.filter((_, i) => i !== own) }); else await remove(p, kind + 's', kind === 'routine' ? CHEST.id : exerciseId);
+      await p.clock.setFixedTime(new Date('2027-02-20T12:00:00')); await p.reload(NAV); await ready(p); await p.waitForFunction(async () => { const db = await import(new URL('js/db.js', location.href).href); return (await db.exportV2()).stores.drafts.length < 2; }); out[kind] = (await stores(p)).drafts.map(d => d.id);
+    }
+    return [same(out, { routine: [`${MON}:${CHEST.id}`], exercise: [`${MON}:${CHEST.id}`], edit: [] }), out];
+  },
   async 'G1: if past days can\'t be settled, nothing is logged on them; today still can be'({ page }) {
     await show(page, MON); await call(page, 'completeSlot', tapOf(CHEST, MON)); const e = (await stores(page)).entries[0]; await put(page, 'entries', { ...e, slotId: ARMS.slots[0].id }); await page.clock.setFixedTime(new Date('2026-12-23T12:00:00'));
     const before = await stores(page), r = await call(page, 'completeSlot', tapOf(ARMS, TUE)), a = await stores(page), today = await call(page, 'completeSlot', tapOf(ARMS, '2026-12-23')), b = await stores(page);

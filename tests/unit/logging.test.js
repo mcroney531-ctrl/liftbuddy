@@ -185,13 +185,28 @@ test('PR10-B2: a damaged workout keeps its draft, whatever is wrong with it; unr
   const first = f => ({ ...full, entries: full.entries.map((e, i) => (i ? e : f(e))) }), session = f => ({ ...full, sessions: full.sessions.map(f) }), wrong = id('9', 9);
   const damage = {
     'weight is text': first(e => ({ ...e, weight: '50' })), 'entry id': first(e => ({ ...e, id: 'x' })), 'no completedAt': first(({ completedAt: _, ...e }) => e), 'slot': first(e => ({ ...e, slotId: wrong })),
-    'exercise of another slot': first(e => ({ ...e, exerciseId: X.dip })), 'exercise is gone': { ...full, exercises: full.exercises.filter(x => x.id !== X.bench) }, 'lineage': first(e => ({ ...e, correctedFrom: wrong })),
+    'exercise of another slot': first(e => ({ ...e, exerciseId: X.dip })), 'exercise is gone': { ...full, exercises: full.exercises.filter(x => x.id !== X.fly) }, 'lineage': first(e => ({ ...e, correctedFrom: wrong })),
     'entry of no session': first(e => ({ ...e, sessionId: wrong })), 'entry without a session id': first(({ sessionId: _, ...e }) => e), 'a stray extra entry': { ...full, entries: [...full.entries, { ...full.entries[0], id: wrong, weight: '50' }] },
     'an extra entry of no session': { ...full, entries: [...full.entries, { ...full.entries[0], id: wrong, sessionId: wrong }] }, 'every link is lost': { ...full, sessions: [], entries: full.entries.map(e => ({ ...e, sessionId: wrong })) },
     'wrong session id': { ...session(s => ({ ...s, id: wrong })), entries: full.entries.map(e => ({ ...e, sessionId: wrong })) }, 'session date': session(s => ({ ...s, date: 'x' })), 'session of another routine': session(s => ({ ...s, routineId: UPPER })),
     'two sessions': { ...full, sessions: [...full.sessions, { ...full.sessions[0], id: wrong }] }, 'session is gone': { ...full, sessions: [] }, 'deleted session': session(s => ({ ...s, deleted: true })), 'routine is gone': { ...full, routines: full.routines.filter(r => r.id !== PUSH) },
   };
   for (const [what, d] of Object.entries(damage)) same(gone(d), [other.id], what);
+});
+test('PR10-B2: an unstarted draft stays if its routine or exercise is missing or malformed; ordinary edits don\'t keep it', () => {
+  const now = 1e12, draft = (n, r, slot, exerciseId) => ({ id: `${D(n)}:${r}`, date: D(n), routineId: r, slots: { [slot]: { exerciseId, weight: 5 } }, updatedAt: 1 });
+  const mine = draft(1, PUSH, s2, X.fly), other = draft(2, UPPER, u1, X.bench), gone = d => S.oldDrafts({ ...d, drafts: [mine, other] }, { today: TODAY, now }), d0 = make();
+  const push = f => ({ ...d0, routines: d0.routines.map(r => (r.id === PUSH ? f(r) : r)) }), fly = f => ({ ...d0, exercises: d0.exercises.map(e => (e.id === X.fly ? f(e) : e)) }), slots = f => push(r => ({ ...r, slots: f(r.slots) }));
+  const without = slots(l => l.map(s => ({ ...s, exerciseIds: s.exerciseIds.filter(e => e !== X.fly) })));
+  const damage = {
+    'routine is missing': { ...d0, routines: d0.routines.filter(r => r.id !== PUSH) }, 'exercise is missing': { ...d0, exercises: d0.exercises.filter(e => e.id !== X.fly) },
+    'exercise is missing and the routine no longer lists it': { ...without, exercises: d0.exercises.filter(e => e.id !== X.fly) }, 'another exercise of the routine is missing': { ...d0, exercises: d0.exercises.filter(e => e.id !== X.dip) },
+    'routine has no slots list': push(({ slots: _, ...r }) => r), 'a slot is null': slots(l => [null, ...l]), 'routine name': push(r => ({ ...r, name: 5 })), 'exercise name': fly(e => ({ ...e, name: '' })), 'exercise malformed, not listed': { ...without, exercises: fly(e => ({ ...e, archived: 'no' })).exercises },
+    'two routines with one id': { ...d0, routines: [...d0.routines, d0.routines[0]] },
+  };
+  for (const [what, d] of Object.entries(damage)) same(gone(d), [other.id], what);
+  const edits = { nothing: d0, 'slot removed': slots(l => l.filter(s => s.id !== s2)), 'choice removed': without, 'all slots removed': slots(() => []), 'routine renamed and archived': push(r => ({ ...r, name: 'New', archived: true })), 'routine deleted in the app': push(r => ({ ...r, deleted: true })), 'exercise archived': fly(e => ({ ...e, archived: true })), 'exercise deleted in the app': fly(e => ({ ...e, deleted: true })) };
+  for (const [what, d] of Object.entries(edits)) same(gone(d), [mine.id, other.id], what);
 });
 test('the scheduling engine and the status agree on done and partial', () => {
   for (const n of [0, 1, 2, 3]) { let d = sched.make(); const r = d.routines[0], args = i => ({ date: sched.MON, routineId: r.id, slotId: r.slots[i].id, exerciseId: r.slots[i].exerciseIds[0], weight: 5, entryId: id('e', 910000 + i) });

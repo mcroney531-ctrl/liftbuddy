@@ -624,12 +624,13 @@ Following the owner + GPT walkthrough (PRODUCT_DECISIONS), the two Phase 3 gates
 | **An unreadable draft** | Copied to `quarantine` before it's replaced. |
 | **Old drafts** | `pruneDrafts()` runs when the app opens, and removes only what gate G2 below allows. |
 
-**Mandatory integration gates (GPT, PR #9 review).** Both must be enforced and tested before the Day screen ships. **Enforced since slice 3.4, §19.**
+**Mandatory integration gates (GPT, PR #9 review).** G1 and G2 must be enforced and tested before the Day screen ships. **Enforced since slice 3.4, §19.** G3 was added in the PR #10 review.
 
 | Gate | Requirement |
 |---|---|
 | **G1** | The schedule rollover settles **before** a past-dated workout is logged or corrected, also when the action crosses midnight. A backfilled entry must never advance a rotation that hadn't been settled yet. |
 | **G2** | Draft pruning tells dormant drafts from recoverable pending completions and partial workouts still in progress. Recoverable work is never deleted only because its workout date is more than 14 days old. |
+| **G3** (PR #10 review; **open**, slice 3.6) | Schedule actions read the clock after their last database read, at the same kind of decision boundary as logging (§19). Today `scheduleTx` reads it before its last reads, so an action could be decided with yesterday's date. Must be fixed and tested **before any scheduling control can be used**. |
 
 ## 19. App shell and Week (slice 3.4)
 
@@ -644,7 +645,7 @@ Following the owner + GPT walkthrough (PRODUCT_DECISIONS), the two Phase 3 gates
 | **G1, the settlement marker** (PR #10, B1) | `lastRolloverDate` is trusted only from one valid, undeleted `SeqState` with the fixed id. Otherwise the day counts as unsettled, and the rollover refuses with what's wrong. |
 | **G1, at midnight** | What was decided before midnight counts for that day. A ✓ whose entry is decided after midnight is a later entry: if nothing else was logged, the day is `missed`, the entry is kept on its date, and the rotation holds. |
 | **G1, damaged days** | Today can still be logged when an earlier day can't be settled: today's entries don't decide what an earlier day becomes. |
-| **G2** | A draft goes only if its day **and** its last change are more than 14 days back, no ✓ or addition in it is unfinished, and its workout was never started, or is complete or finished. **The workout must also pass the same checks as any write to it** (session id, shapes, every reference to its slots, exercises and corrections), read in the same transaction. If it doesn't, or an entry of no session at all could be its, the draft stays (PR #10, B2). Drafts of other workouts aren't affected. |
+| **G2** | A draft goes only if its day **and** its last change are more than 14 days back, no ✓ or addition in it is unfinished, and its workout was never started, or is complete or finished. **The workout must also pass the same checks as any write to it** (session id, shapes, every reference to its slots, exercises and corrections), read in the same transaction. If it doesn't, or an entry of no session at all could be its, the draft stays (PR #10, B2). **So does a draft, started or not, whose routine or exercise is missing or malformed.** The app only archives those or marks them deleted, so a missing one is damage; a slot or choice the routine no longer has is an ordinary edit and keeps nothing. Drafts of other workouts aren't affected. |
 
 **Points settled while building**
 
