@@ -31,7 +31,7 @@ const tests = {
     return [tue[0] === '21 Chest:missed' && tue[1] === '22 Chest:planned today' && jan[2] === '06 Chest:planned today' && jan[1] === '05 Open:none' && from.filter(d => d.outcome === 'missed').length === 1 && s.seqstate[0].lastRolloverDate === '2027-01-05', { tue: tue.slice(0, 2), jan }];
   },
   async 'arrows move by a week without filling Back; the address keeps the week through a reload'({ page }) {
-    await show(page, MON); const n = await page.evaluate(() => history.length); await page.click('#next'); await page.locator('#thisWeek').waitFor(); await page.click('#next'); await page.waitForFunction(() => location.hash === '#week/2027-01-04');
+    await show(page, MON); const n = await page.evaluate(() => history.length); await page.click('#next'); await page.locator('#thisWeek').waitFor(); await page.click('#next'); await page.waitForFunction(() => document.body.dataset.at === '#week/2027-01-04');
     const focus = await page.evaluate(() => document.activeElement.id), a = await cards(page), b = await show(page), label = await page.locator('.range').innerText();
     return [a[0].startsWith('04 ') && same(a, b) && !a.some(x => /today/.test(x)) && /Jan 4 – 10, 2027/.test(label) && focus === 'next' && await page.evaluate(() => history.length) === n, { a, label, focus }];
   },
